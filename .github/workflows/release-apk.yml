@@ -1,0 +1,141 @@
+name: Release SanFlix-Pro APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional release tag (e.g. v1.0.1). Leave empty to use versionName from build.gradle.kts."
+        required: false
+        default: ""
+      release_notes:
+        description: "Optional custom release notes"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-apk:
+    name: Build & Publish Direct-Download APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve version and release tag
+        id: meta
+        shell: bash
+        run: |
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_NAME=${VERSION_NAME:-1.0}
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ github.event.inputs.tag_name }}" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          else
+            TAG="v${VERSION_NAME}"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare .env secrets (if configured)
+        shell: bash
+        run: |
+          cp .env.example .env
+          if [ -n "${{ secrets.UNITY_GAME_ID }}" ]; then
+            sed -i "s|^UNITY_GAME_ID=.*|UNITY_GAME_ID=${{ secrets.UNITY_GAME_ID }}|" .env
+          fi
+          if [ -n "${{ secrets.UNITY_REWARDED_ID }}" ]; then
+            sed -i "s|^UNITY_REWARDED_ID=.*|UNITY_REWARDED_ID=${{ secrets.UNITY_REWARDED_ID }}|" .env
+          fi
+          if [ -n "${{ secrets.UNITY_INTERSTITIAL_ID }}" ]; then
+            sed -i "s|^UNITY_INTERSTITIAL_ID=.*|UNITY_INTERSTITIAL_ID=${{ secrets.UNITY_INTERSTITIAL_ID }}|" .env
+          fi
+          if [ -n "${{ secrets.TMDB_API_KEY }}" ]; then
+            sed -i "s|^TMDB_API_KEY=.*|TMDB_API_KEY=${{ secrets.TMDB_API_KEY }}|" .env
+          fi
+
+      - name: Prepare APK Signing Keystore
+        id: signing
+        shell: bash
+        run: |
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          if [ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" ] && [ -n "${{ secrets.STORE_PASSWORD }}" ] && [ -n "${{ secrets.KEY_PASSWORD }}" ]; then
+            echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 --decode > "$KEYSTORE_FILE"
+            echo "STORE_PASSWORD=${{ secrets.STORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "signing_mode=custom" >> "$GITHUB_OUTPUT"
+          else
+            CI_PASS="SanFlixCiReleaseKey2026"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias upload \
+              -storepass "$CI_PASS" \
+              -keypass "$CI_PASS" \
+              -dname "CN=SanFlix-Pro, OU=Mobile, O=SanFlix, L=Kathmandu, S=Bagmati, C=NP"
+            echo "STORE_PASSWORD=${CI_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${CI_PASS}" >> "$GITHUB_ENV"
+            echo "signing_mode=ci_generated" >> "$GITHUB_OUTPUT"
+          fi
+          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Build Signed Release APK
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Package Direct-Download APK Assets
+        shell: bash
+        run: |
+          mkdir -p dist
+          APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
+          if [ -z "$APK_SRC" ]; then
+            echo "Error: Release APK not found!"
+            exit 1
+          fi
+          cp "$APK_SRC" "dist/SanFlix-Pro.apk"
+          cp "$APK_SRC" "dist/SanFlix-Pro-${{ steps.meta.outputs.tag }}.apk"
+          ls -lh dist/
+
+      - name: Publish GitHub Release with Direct APK Download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: SanFlix-Pro ${{ steps.meta.outputs.tag }}
+          make_latest: true
+          files: |
+            dist/SanFlix-Pro.apk
+            dist/SanFlix-Pro-${{ steps.meta.outputs.tag }}.apk
+          body: |
+            ## SanFlix-Pro ${{ steps.meta.outputs.tag }} (Android APK)
+
+            ### Direct APK Download
+            Tap the link below on any Android phone to download and install directly:
+            - **Latest Direct Link:** `https://github.com/${{ github.repository }}/releases/latest/download/SanFlix-Pro.apk`
+            - **Versioned APK:** `SanFlix-Pro-${{ steps.meta.outputs.tag }}.apk`
+
+            ${{ github.event.inputs.release_notes }}

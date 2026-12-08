@@ -1,0 +1,992 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ads.UnityRewardedAdManager
+import com.example.auth.findActivity
+import com.example.auth.onGoogleSignInClicked
+import com.example.auth.signOutUser
+import com.example.data.firebase.SanFlixRepository
+import com.example.data.local.LocalPreferencesStore
+import com.example.data.model.CatalogTitle
+import com.example.data.model.PlaybackRequest
+import com.example.notifications.NotificationTopicManager
+import com.example.notifications.SanFlixNotificationConstants
+import com.example.ui.admin.AdminStudioScreen
+import com.example.ui.components.HomeAlertsBottomSheet
+import com.example.ui.components.OneTimeSessionUnlockModal
+import com.example.ui.components.SanFlixNotificationPermissionDialog
+import com.example.ui.components.SessionUnlockedToastBanner
+import com.example.ui.player.VideoPlayerScreen
+import com.example.ui.screens.ExploreScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LiveTvScreen
+import com.example.ui.screens.MyListScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.TitleDetailScreen
+import com.example.ui.splash.SanFlixSplashScreen
+import com.example.ui.theme.SanFlixTheme
+import com.example.ui.theme.SanFlixThemePreset
+import com.example.viewmodel.SanFlixViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+data class PendingDeepLink(
+    val type: String,
+    val targetId: String
+)
+
+private enum class SanFlixTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    HOME("Home", Icons.Filled.Home, Icons.Outlined.Home),
+    LIVE_TV("Live TV", Icons.Outlined.LiveTv, Icons.Outlined.LiveTv),
+    EXPLORE("Explore", Icons.Outlined.Movie, Icons.Outlined.Movie),
+    MY_LIST("My List", Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
+    PROFILE("Profile", Icons.Outlined.Person, Icons.Outlined.Person)
+}
+
+private sealed interface PendingUnlockAction {
+    val displayTitle: String
+
+    data class PlayStream(val request: PlaybackRequest) : PendingUnlockAction {
+        override val displayTitle: String get() = request.title
+    }
+
+    data class OpenTitleAndPlay(val title: CatalogTitle) : PendingUnlockAction {
+        override val displayTitle: String get() = title.title
+    }
+}
+
+class MainActivity : ComponentActivity() {
+
+    private var isInPipModeState by mutableStateOf(false)
+    private var pendingDeepLinkState by mutableStateOf<PendingDeepLink?>(null)
+    private var appResumeTick by mutableIntStateOf(0)
+    private var localPrefsStore: LocalPreferencesStore? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        NotificationTopicManager.ensureChannel(applicationContext)
+        extractDeepLink(intent)
+
+        val localPrefs = LocalPreferencesStore(applicationContext)
+        localPrefsStore = localPrefs
+        val databaseId = getString(R.string.firestore_database_id)
+        val firestore = FirebaseFirestore.getInstance(databaseId)
+        val repository = SanFlixRepository(firestore)
+
+        setContent {
+            SanFlixRootApp(
+                repository = repository,
+                localPrefs = localPrefs,
+                isInPipMode = isInPipModeState,
+                appResumeTick = appResumeTick,
+                pendingDeepLink = pendingDeepLinkState,
+                onConsumeDeepLink = { pendingDeepLinkState = null }
+            )
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        appResumeTick++
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !isInPipModeState) {
+            val now = System.currentTimeMillis()
+            lifecycleScope.launch {
+                localPrefsStore?.recordAppBackgrounded(now)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractDeepLink(intent)
+    }
+
+    private fun extractDeepLink(intent: Intent?) {
+        val type = intent?.getStringExtra(SanFlixNotificationConstants.EXTRA_DEEP_LINK_TYPE)
+            ?: return
+        val targetId = intent.getStringExtra(SanFlixNotificationConstants.EXTRA_DEEP_LINK_ID).orEmpty()
+        pendingDeepLinkState = PendingDeepLink(type = type.lowercase(), targetId = targetId)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState = isInPictureInPictureMode
+    }
+}
+
+@Composable
+private fun SanFlixRootApp(
+    repository: SanFlixRepository,
+    localPrefs: LocalPreferencesStore,
+    isInPipMode: Boolean,
+    appResumeTick: Int,
+    pendingDeepLink: PendingDeepLink?,
+    onConsumeDeepLink: () -> Unit
+) {
+    val context = LocalContext.current
+    val credentialManager = remember { CredentialManager.create(context) }
+
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+    var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose {
+            Firebase.auth.removeAuthStateListener(listener)
+        }
+    }
+
+    // Strict Signature Crimson (#E50914) & Pitch Black (#000000) Studio Theme
+    SanFlixTheme(preset = SanFlixThemePreset.CRIMSON_BLACK) {
+        if (showSplash) {
+            SanFlixSplashScreen(onSplashFinished = { showSplash = false })
+        } else {
+            // Direct Guest Mode right after 2.2s Splash — zero startup login wall!
+            val uid = currentUser?.uid
+            key(uid ?: "guest_viewer") {
+                val vm: SanFlixViewModel = viewModel(
+                    key = uid ?: "guest_viewer",
+                    factory = viewModelFactory {
+                        initializer {
+                            SanFlixViewModel(
+                                repository = repository,
+                                localPrefs = localPrefs,
+                                currentUserId = uid,
+                                currentUserEmail = currentUser?.email,
+                                currentUserDisplayName = currentUser?.displayName
+                                    ?: currentUser?.email?.substringBefore("@")
+                                    ?: "Guest Viewer"
+                            )
+                        }
+                    }
+                )
+                SanFlixMainShell(
+                    viewModel = vm,
+                    userDisplayName = currentUser?.displayName
+                        ?: currentUser?.email?.substringBefore("@")
+                        ?: "Guest Viewer",
+                    userEmail = currentUser?.email,
+                    credentialManager = credentialManager,
+                    isInPipMode = isInPipMode,
+                    appResumeTick = appResumeTick,
+                    pendingDeepLink = pendingDeepLink,
+                    onConsumeDeepLink = onConsumeDeepLink
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SanFlixMainShell(
+    viewModel: SanFlixViewModel,
+    userDisplayName: String,
+    userEmail: String?,
+    credentialManager: CredentialManager,
+    isInPipMode: Boolean,
+    appResumeTick: Int,
+    pendingDeepLink: PendingDeepLink?,
+    onConsumeDeepLink: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val configuration = LocalConfiguration.current
+    val useNavigationRail = configuration.screenWidthDp >= 600
+
+    val titles by viewModel.catalogTitles.collectAsStateWithLifecycle()
+    val isCatalogLoaded by viewModel.isCatalogLoaded.collectAsStateWithLifecycle()
+    val liveChannels by viewModel.liveChannels.collectAsStateWithLifecycle()
+    val firestoreLiveChannelCount by viewModel.firestoreLiveChannelCount.collectAsStateWithLifecycle()
+    val actresses by viewModel.actresses.collectAsStateWithLifecycle()
+    val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+    val appUpdateConfig by viewModel.appUpdateConfig.collectAsStateWithLifecycle()
+    val supportConfig by viewModel.supportConfig.collectAsStateWithLifecycle()
+    val adminPublishedItems by viewModel.adminPublishedItems.collectAsStateWithLifecycle()
+    val registeredUsers by viewModel.registeredUsers.collectAsStateWithLifecycle()
+    val brokenLinkReports by viewModel.brokenLinkReports.collectAsStateWithLifecycle()
+    val hasUnreadAlerts by viewModel.hasUnreadAlerts.collectAsStateWithLifecycle()
+    val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
+    val myList by viewModel.myList.collectAsStateWithLifecycle()
+    val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
+    val localPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
+    val adminAdsConfig by viewModel.adminAdsConfig.collectAsStateWithLifecycle()
+    val ultraBoostUnlockedIds by viewModel.ultraBoostUnlockedMovieIds.collectAsStateWithLifecycle()
+
+    val selectedHomeChip by viewModel.selectedHomeChip.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val selectedNetwork by viewModel.selectedNetworkFilter.collectAsStateWithLifecycle()
+    val selectedActress by viewModel.selectedActressFilter.collectAsStateWithLifecycle()
+    val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+
+    var currentTab by rememberSaveable { mutableStateOf(SanFlixTab.HOME) }
+    var selectedDetailTitle by remember { mutableStateOf<CatalogTitle?>(null) }
+    var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
+    var openProfileUpdateSheet by remember { mutableStateOf(false) }
+    var showHomeAlertsSheet by remember { mutableStateOf(false) }
+    var showNotificationPermissionDialog by remember { mutableStateOf(false) }
+    var pendingUnlockAction by remember { mutableStateOf<PendingUnlockAction?>(null) }
+    var showUnlockedToast by remember { mutableStateOf(false) }
+    var isAdminStudioOpen by rememberSaveable { mutableStateOf(false) }
+
+    // Re-evaluate 5-minute exit grace period whenever the app returns from background
+    LaunchedEffect(appResumeTick) {
+        viewModel.expireSessionIfGraceElapsed()
+    }
+
+    LaunchedEffect(showUnlockedToast) {
+        if (showUnlockedToast) {
+            delay(3_200L)
+            showUnlockedToast = false
+        }
+    }
+
+    val requestPlayWithSessionGate: (PlaybackRequest) -> Unit = { req ->
+        req.catalogTitle?.let { viewModel.recordTitleInterest(it) }
+        if (viewModel.isSessionCurrentlyUnlocked()) {
+            activePlayback = req
+        } else {
+            pendingUnlockAction = PendingUnlockAction.PlayStream(req)
+        }
+    }
+
+    val requestOpenTitleWithSessionGate: (CatalogTitle) -> Unit = { title ->
+        viewModel.recordTitleInterest(title)
+        if (viewModel.isSessionCurrentlyUnlocked()) {
+            selectedDetailTitle = title
+        } else {
+            pendingUnlockAction = PendingUnlockAction.OpenTitleAndPlay(title)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.markNotificationPermissionPrompted()
+        viewModel.setPushNotificationsEnabled(granted)
+        if (granted) {
+            Toast.makeText(context, "Notifications enabled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Prompt once on Android 13+ for the only required runtime permission (POST_NOTIFICATIONS)
+    LaunchedEffect(localPrefs.hasPromptedNotificationPermission) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !localPrefs.hasPromptedNotificationPermission &&
+            !NotificationTopicManager.hasNotificationPermission(context)
+        ) {
+            delay(750L)
+            showNotificationPermissionDialog = true
+        }
+    }
+
+    val visibleTitles = remember(titles, localPrefs.kidsModeEnabled) {
+        if (!localPrefs.kidsModeEnabled) {
+            titles
+        } else {
+            titles.filter { item ->
+                val ratingSafe = item.maturityRating.uppercase() in setOf("U", "G", "PG", "U/A 7+", "ALL", "KIDS")
+                val genreSafe = item.genres.any { g ->
+                    val gl = g.lowercase()
+                    gl.contains("kid") || gl.contains("cartoon") || gl.contains("anim") || gl.contains("family")
+                }
+                ratingSafe || genreSafe
+            }
+        }
+    }
+
+    // Keep Unity Ads SDK synced with BuildConfig secrets + live admin_config/ads
+    LaunchedEffect(adminAdsConfig) {
+        UnityRewardedAdManager.syncAndInitialize(context, adminAdsConfig)
+    }
+
+    // Keep FCM global topic "sanflix_all_users" synced with user preference
+    LaunchedEffect(localPrefs.pushNotificationsEnabled) {
+        NotificationTopicManager.syncGlobalTopicSubscription(localPrefs.pushNotificationsEnabled)
+    }
+
+    // Handle FCM deep-link taps into specific Movie/Series, Live TV channel, or OTA Update sheet
+    LaunchedEffect(pendingDeepLink, titles, liveChannels) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        when {
+            link.type.contains("update") -> {
+                selectedDetailTitle = null
+                activePlayback = null
+                currentTab = SanFlixTab.PROFILE
+                openProfileUpdateSheet = true
+                onConsumeDeepLink()
+            }
+            link.type.contains("live") -> {
+                val matchedChannel = liveChannels.firstOrNull { it.id == link.targetId }
+                if (matchedChannel != null) {
+                    requestPlayWithSessionGate(
+                        PlaybackRequest(
+                            id = matchedChannel.id,
+                            title = matchedChannel.name,
+                            subtitle = matchedChannel.currentProgram,
+                            streamUrl = matchedChannel.streamUrl,
+                            liveStream = true
+                        )
+                    )
+                    onConsumeDeepLink()
+                } else {
+                    currentTab = SanFlixTab.LIVE_TV
+                    if (link.targetId.isBlank()) onConsumeDeepLink()
+                }
+            }
+            else -> {
+                val matchedTitle = titles.firstOrNull { it.id == link.targetId }
+                if (matchedTitle != null) {
+                    requestOpenTitleWithSessionGate(matchedTitle)
+                    onConsumeDeepLink()
+                } else if (link.targetId.isBlank()) {
+                    currentTab = SanFlixTab.HOME
+                    onConsumeDeepLink()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(statusBanner) {
+        val msg = statusBanner
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeStatusBanner()
+        }
+    }
+
+    if (isAdminStudioOpen) {
+        AdminStudioScreen(
+            isAdminAuthenticated = viewModel.isAdminUser,
+            publishedItems = adminPublishedItems,
+            registeredUsers = registeredUsers,
+            notifications = notifications,
+            brokenLinkReports = brokenLinkReports,
+            adsConfig = adminAdsConfig,
+            appUpdateConfig = appUpdateConfig,
+            supportConfig = supportConfig,
+            activeLiveChannelsCount = liveChannels.size,
+            firestoreLiveChannelsCount = firestoreLiveChannelCount,
+            onSignInAdminGoogle = {
+                val act = context.findActivity()
+                if (act != null) {
+                    scope.launch {
+                        onGoogleSignInClicked(act, credentialManager).fold(
+                            onSuccess = {
+                                Toast.makeText(
+                                    context,
+                                    "Google Sign-In verified",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.message ?: "Sign-in cancelled",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                    }
+                }
+            },
+            onRefreshLiveFeeds = { viewModel.refreshDynamicLiveFeeds() },
+            onSyncOfficialLiveToCms = { cb ->
+                viewModel.syncOfficialLiveChannelsToCms(cb)
+            },
+            onImportM3uToCms = { url, region, cb ->
+                viewModel.importLiveChannelsFromM3uUrl(url, region, cb)
+            },
+            onImportJsonToCms = { jsonText, cb ->
+                viewModel.importLiveChannelsFromJson(jsonText, cb)
+            },
+            onScrapeTmdb = { query, preferSeries ->
+                viewModel.scrapeTmdbAutoFill(query, preferSeries)
+            },
+            onValidateStreamUrl = { url ->
+                viewModel.validateStreamUrl(url)
+            },
+            onPublishPackage = { pkg, cb ->
+                viewModel.publishContentPackage(pkg, cb)
+            },
+            onToggleItemFeatured = { col, docId, nextFeat, cb ->
+                viewModel.toggleAdminItemFeatured(col, docId, nextFeat, cb)
+            },
+            onDeleteItem = { col, docId, cb ->
+                viewModel.deleteAdminContentItem(col, docId, cb)
+            },
+            onResolveBrokenLinkReport = { report, newUrl, cb ->
+                viewModel.resolveBrokenLinkReport(report, newUrl, cb)
+            },
+            onSaveAdsConfig = { realAds, gameId, rewId, intId, cb ->
+                viewModel.saveAdminAdsConfig(realAds, gameId, rewId, intId, cb)
+            },
+            onSendManualAlert = { t, msg, poster, targetId, type, cb ->
+                viewModel.sendManualAlert(t, msg, poster, targetId, type, cb)
+            },
+            onPublishOtaRelease = { ver, url, notes, cb ->
+                viewModel.publishOtaRelease(ver, url, notes, cb)
+            },
+            onSaveWhatsAppSupport = { num, msg, cb ->
+                viewModel.saveWhatsAppSupportConfig(num, msg, cb)
+            },
+            onLockAndExit = { isAdminStudioOpen = false }
+        )
+        return
+    }
+
+    val backdropBlurModifier = if (pendingUnlockAction != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(16.dp)
+    } else {
+        Modifier
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (activePlayback != null) {
+            val request = activePlayback!!
+            VideoPlayerScreen(
+                request = request,
+                localPrefs = localPrefs,
+                adminAdsConfig = adminAdsConfig,
+                isUltraBoostUnlockedForMovie = request.id in ultraBoostUnlockedIds,
+                isInPipMode = isInPipMode,
+                onRecordDailyInterstitialShown = { viewModel.recordDailyInterstitialShown() },
+                onUnlockUltraBoostForMovie = { movieId -> viewModel.unlockUltraBoostForMovie(movieId) },
+                onSaveProgress = { posMs, durMs ->
+                    val cat = request.catalogTitle
+                    if (cat != null && !request.liveStream) {
+                        viewModel.saveWatchProgress(
+                            titleId = cat.id,
+                            title = cat.title,
+                            episodeLabel = request.subtitle.ifBlank { cat.qualityBadge },
+                            positionMs = posMs,
+                            durationMs = durMs,
+                            posterDrawableKey = cat.posterDrawableKey,
+                            posterUrl = cat.posterUrl
+                        )
+                    }
+                },
+                onBack = { activePlayback = null }
+            )
+        } else if (selectedDetailTitle != null) {
+            val detail = selectedDetailTitle!!
+            val inList = myList.any { it.titleId == detail.id || it.id == detail.id }
+            Box(modifier = Modifier.fillMaxSize().then(backdropBlurModifier)) {
+                TitleDetailScreen(
+                    title = detail,
+                    allTitles = titles,
+                    allActresses = actresses,
+                    watchHistory = watchHistory,
+                    recentSearches = localPrefs.recentSearches,
+                    isSavedInMyList = inList,
+                    onBack = { selectedDetailTitle = null },
+                    onWatchNow = { item, ep ->
+                        val url = ep?.streamUrl?.ifBlank { item.streamUrl } ?: item.streamUrl
+                        if (url.isNotBlank()) {
+                            requestPlayWithSessionGate(
+                                PlaybackRequest(
+                                    id = if (ep != null) "${item.id}_s${ep.season}e${ep.number}" else item.id,
+                                    title = item.title,
+                                    subtitle = if (ep != null) "S${ep.season} E${ep.number} • ${ep.title}" else "${item.language} • ${item.qualityBadge}",
+                                    streamUrl = url,
+                                    liveStream = false,
+                                    catalogTitle = item
+                                )
+                            )
+                        } else {
+                            Toast.makeText(context, "Stream URL not available yet", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onToggleMyList = { viewModel.toggleMyList(it) },
+                    onSubmitBrokenLinkReport = { reportedTitle, failedUrl, description ->
+                        viewModel.submitBrokenLinkReport(reportedTitle, failedUrl, description)
+                    },
+                    onActressClicked = { actress ->
+                        selectedDetailTitle = null
+                        viewModel.selectActressFilter(actress)
+                        viewModel.selectHomeChip("All Languages")
+                        viewModel.selectNetworkFilter(null)
+                        currentTab = SanFlixTab.EXPLORE
+                    },
+                    onRelatedTitleClicked = { requestOpenTitleWithSessionGate(it) }
+                )
+            }
+        } else {
+            if (currentTab != SanFlixTab.HOME && pendingUnlockAction == null) {
+                BackHandler {
+                    currentTab = SanFlixTab.HOME
+                }
+            }
+
+            Scaffold(
+                modifier = Modifier.fillMaxSize().then(backdropBlurModifier),
+                containerColor = Color.Black,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        bottomBar = {
+            if (!useNavigationRail) {
+                Surface(
+                    color = Color(0xFF000000).copy(alpha = 0.96f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(Color(0xFF27272A).copy(alpha = 0.6f))
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceAround,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SanFlixTab.entries.forEach { tab ->
+                                val selected = tab == currentTab
+                                val tintColor = if (selected) Color(0xFFEF4444) else Color(0xFF71717A)
+                                Column(
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { currentTab = tab }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("nav_tab_${tab.name.lowercase()}"),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+                                ) {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label,
+                                        tint = tintColor,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                    Text(
+                                        text = tab.label,
+                                        color = tintColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (useNavigationRail) {
+                NavigationRail(containerColor = Color(0xFF0A0A0D)) {
+                    SanFlixTab.entries.forEach { tab ->
+                        val selected = tab == currentTab
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { currentTab = tab },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label
+                                )
+                            },
+                            label = { Text(tab.label) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            )
+                        )
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                when (currentTab) {
+                    SanFlixTab.HOME -> HomeScreen(
+                        titles = visibleTitles,
+                        liveChannels = liveChannels,
+                        actresses = actresses,
+                        continueWatching = continueWatching,
+                        myList = myList,
+                        recentSearches = localPrefs.recentSearches,
+                        recentInterestTags = localPrefs.recentInterestTags,
+                        isLoading = !isCatalogLoaded && visibleTitles.isEmpty(),
+                        isLiteMode = localPrefs.dataSaverEnabled,
+                        isKidsMode = localPrefs.kidsModeEnabled,
+                        savedAdultPin = localPrefs.adultHubPin,
+                        hasUnreadAlerts = hasUnreadAlerts,
+                        onSaveAdultPin = { pin -> viewModel.setAdultHubPin(pin) },
+                        onRecordSearch = { q -> viewModel.recordSearchQuery(q) },
+                        onClearRecentSearches = { viewModel.clearRecentSearches() },
+                        onTitleClicked = { requestOpenTitleWithSessionGate(it) },
+                        onToggleMyList = { viewModel.toggleMyList(it) },
+                        onLiveChannelClicked = { ch ->
+                            if (ch.streamUrl.isNotBlank()) {
+                                requestPlayWithSessionGate(
+                                    PlaybackRequest(
+                                        id = ch.id,
+                                        title = ch.name,
+                                        subtitle = ch.currentProgram,
+                                        streamUrl = ch.streamUrl,
+                                        liveStream = true
+                                    )
+                                )
+                            } else {
+                                Toast.makeText(context, "Live stream URL not available yet", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onNotificationsClicked = {
+                            viewModel.markAllAlertsRead()
+                            showHomeAlertsSheet = true
+                        },
+                        onResumeLatestClicked = {
+                            val latestHistory = continueWatching.firstOrNull()
+                            val matched = latestHistory?.let { entry ->
+                                visibleTitles.firstOrNull { it.id == entry.titleId }
+                            } ?: visibleTitles.firstOrNull()
+                            if (matched != null && matched.streamUrl.isNotBlank()) {
+                                requestPlayWithSessionGate(
+                                    PlaybackRequest(
+                                        id = matched.id,
+                                        title = matched.title,
+                                        subtitle = latestHistory?.episodeLabel?.ifBlank { matched.qualityBadge }
+                                            ?: "${matched.language} • ${matched.qualityBadge}",
+                                        streamUrl = matched.streamUrl,
+                                        liveStream = false,
+                                        startPositionMs = latestHistory?.positionMs ?: 0L,
+                                        catalogTitle = matched
+                                    )
+                                )
+                            } else if (matched != null) {
+                                requestOpenTitleWithSessionGate(matched)
+                            } else {
+                                Toast.makeText(context, "Tap any title to start watching", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+
+                    SanFlixTab.EXPLORE -> ExploreScreen(
+                        titles = visibleTitles,
+                        searchQuery = searchQuery,
+                        selectedChip = selectedHomeChip,
+                        selectedNetwork = selectedNetwork,
+                        selectedActress = selectedActress,
+                        recentSearches = localPrefs.recentSearches,
+                        recentInterestTags = localPrefs.recentInterestTags,
+                        watchHistory = watchHistory,
+                        myList = myList,
+                        onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+                        onRecordSearch = { q -> viewModel.recordSearchQuery(q) },
+                        onClearRecentSearches = { viewModel.clearRecentSearches() },
+                        onChipSelected = { viewModel.selectHomeChip(it) },
+                        onNetworkSelected = { viewModel.selectNetworkFilter(it) },
+                        onClearActressFilter = { viewModel.selectActressFilter(null) },
+                        onClearAllFilters = { viewModel.clearExploreFilters() },
+                        onTitleClicked = { requestOpenTitleWithSessionGate(it) }
+                    )
+
+                    SanFlixTab.LIVE_TV -> LiveTvScreen(
+                        channels = liveChannels,
+                        onChannelClicked = { ch ->
+                            if (ch.streamUrl.isNotBlank()) {
+                                requestPlayWithSessionGate(
+                                    PlaybackRequest(
+                                        id = ch.id,
+                                        title = ch.name,
+                                        subtitle = ch.currentProgram,
+                                        streamUrl = ch.streamUrl,
+                                        liveStream = true
+                                    )
+                                )
+                            }
+                        }
+                    )
+
+                    SanFlixTab.MY_LIST -> MyListScreen(
+                        myList = myList,
+                        watchHistory = watchHistory,
+                        allTitles = titles,
+                        isSignedIn = viewModel.isSignedIn,
+                        onOpenTitle = { requestOpenTitleWithSessionGate(it) },
+                        onPlayTitle = { title, pos ->
+                            if (title.streamUrl.isNotBlank()) {
+                                requestPlayWithSessionGate(
+                                    PlaybackRequest(
+                                        id = title.id,
+                                        title = title.title,
+                                        subtitle = if (pos > 0L) "Resuming • ${title.qualityBadge}" else "${title.language} • ${title.qualityBadge}",
+                                        streamUrl = title.streamUrl,
+                                        liveStream = false,
+                                        startPositionMs = pos,
+                                        catalogTitle = title
+                                    )
+                                )
+                            } else {
+                                Toast.makeText(context, "Stream URL not available yet", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onRemoveFromMyList = { viewModel.toggleMyList(it) },
+                        onExploreCatalog = { currentTab = SanFlixTab.EXPLORE }
+                    )
+
+                    SanFlixTab.PROFILE -> ProfileScreen(
+                        displayName = userDisplayName,
+                        email = userEmail,
+                        myListCount = myList.size,
+                        watchHistoryCount = watchHistory.size,
+                        liveChannelsCount = liveChannels.size,
+                        appUpdateConfig = appUpdateConfig,
+                        supportConfig = supportConfig,
+                        localPrefs = localPrefs,
+                        isSignedIn = viewModel.isSignedIn,
+                        openUpdateSheetTrigger = openProfileUpdateSheet,
+                        onConsumeUpdateSheetTrigger = { openProfileUpdateSheet = false },
+                        onToggleLiteMode = { enabled -> viewModel.setDataSaverEnabled(enabled) },
+                        onToggleKidsMode = { enabled -> viewModel.setKidsModeEnabled(enabled) },
+                        onActivateAiPass = { viewModel.grant24HourEnhancePass() },
+                        onClearCache = { viewModel.clearAppCache(context, silent = true) },
+                        onOpenMyList = { currentTab = SanFlixTab.MY_LIST },
+                        onOpenLiveTv = { currentTab = SanFlixTab.LIVE_TV },
+                        onSignInWithGoogle = {
+                            val act = context.findActivity()
+                            if (act != null) {
+                                scope.launch {
+                                    onGoogleSignInClicked(act, credentialManager).fold(
+                                        onSuccess = {
+                                            Toast.makeText(
+                                                context,
+                                                "Signed in with Google • Watchlist Synced",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        onFailure = { err ->
+                                            Toast.makeText(
+                                                context,
+                                                err.message ?: "Sign-in cancelled",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        onSignOut = {
+                            signOutUser(
+                                credentialManager = credentialManager,
+                                scope = scope,
+                                onSignOutComplete = {}
+                            )
+                        },
+                        onDeleteAccountData = { cb ->
+                            viewModel.deleteMyAccountData(cb)
+                        },
+                        onUnlockAdminStudio = { isAdminStudioOpen = true }
+                    )
+                }
+            }
+        }
+            }
+        }
+
+        // Floating One-Time Session Unlock Modal (with deep vignette over blurred background grid)
+        val pendingAction = pendingUnlockAction
+        if (pendingAction != null) {
+            OneTimeSessionUnlockModal(
+                targetContentTitle = pendingAction.displayTitle,
+                adminAdsConfig = adminAdsConfig,
+                onUnlocked = {
+                    val actionToLaunch = pendingAction
+                    pendingUnlockAction = null
+                    viewModel.markSessionUnlocked()
+                    showUnlockedToast = true
+                    when (actionToLaunch) {
+                        is PendingUnlockAction.PlayStream -> {
+                            activePlayback = actionToLaunch.request
+                        }
+                        is PendingUnlockAction.OpenTitleAndPlay -> {
+                            val title = actionToLaunch.title
+                            selectedDetailTitle = title
+                            val firstEp = title.episodes.firstOrNull { it.streamUrl.isNotBlank() }
+                            val directUrl = firstEp?.streamUrl?.ifBlank { title.streamUrl } ?: title.streamUrl
+                            if (directUrl.isNotBlank()) {
+                                activePlayback = PlaybackRequest(
+                                    id = if (firstEp != null) "${title.id}_s${firstEp.season}e${firstEp.number}" else title.id,
+                                    title = title.title,
+                                    subtitle = if (firstEp != null) {
+                                        "S${firstEp.season} E${firstEp.number} • ${firstEp.title}"
+                                    } else {
+                                        "${title.language} • ${title.qualityBadge}"
+                                    },
+                                    streamUrl = directUrl,
+                                    liveStream = false,
+                                    catalogTitle = title
+                                )
+                            }
+                        }
+                    }
+                },
+                onDismiss = { pendingUnlockAction = null }
+            )
+        }
+
+        // Green Checkmark Toast ("Unlocked! Enjoy Ad-Free Streaming")
+        SessionUnlockedToastBanner(
+            visible = showUnlockedToast,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+    }
+
+    if (showHomeAlertsSheet) {
+        HomeAlertsBottomSheet(
+            notifications = notifications,
+            pushEnabled = localPrefs.pushNotificationsEnabled,
+            onTogglePush = { enabled -> viewModel.setPushNotificationsEnabled(enabled) },
+            onNotificationClicked = { alert ->
+                val cat = alert.category.uppercase()
+                when {
+                    cat.contains("UPDATE") -> {
+                        currentTab = SanFlixTab.PROFILE
+                        openProfileUpdateSheet = true
+                    }
+                    cat.contains("LIVE") -> {
+                        val ch = liveChannels.firstOrNull { it.id == alert.targetId }
+                        if (ch != null && ch.streamUrl.isNotBlank()) {
+                            requestPlayWithSessionGate(
+                                PlaybackRequest(
+                                    id = ch.id,
+                                    title = ch.name,
+                                    subtitle = ch.currentProgram,
+                                    streamUrl = ch.streamUrl,
+                                    liveStream = true
+                                )
+                            )
+                        } else {
+                            currentTab = SanFlixTab.LIVE_TV
+                        }
+                    }
+                    else -> {
+                        val title = titles.firstOrNull { it.id == alert.targetId }
+                        if (title != null) {
+                            requestOpenTitleWithSessionGate(title)
+                        }
+                    }
+                }
+            },
+            onDismiss = { showHomeAlertsSheet = false }
+        )
+    }
+
+    if (showNotificationPermissionDialog && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        SanFlixNotificationPermissionDialog(
+            onAllowClick = {
+                showNotificationPermissionDialog = false
+                viewModel.markNotificationPermissionPrompted()
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            },
+            onDismissClick = {
+                showNotificationPermissionDialog = false
+                viewModel.markNotificationPermissionPrompted()
+            }
+        )
+    }
+}
