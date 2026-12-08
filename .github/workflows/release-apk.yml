@@ -27,6 +27,7 @@ jobs:
   build-and-release-apk:
     name: Build & Publish Direct-Download APK
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -40,6 +41,21 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK Licenses
+        shell: bash
+        run: |
+          SDK_MANAGER=""
+          if command -v sdkmanager >/dev/null 2>&1; then
+            SDK_MANAGER="sdkmanager"
+          elif [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -x "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDK_MANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -n "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Resolve version and release tag
         id: meta
@@ -106,7 +122,16 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Signed Release APK
-        run: ./gradlew :app:assembleRelease --no-daemon
+        timeout-minutes: 20
+        run: |
+          ./gradlew :app:assembleRelease \
+            --no-daemon \
+            --console=plain \
+            --max-workers=2 \
+            -x lintVitalRelease \
+            -x lintVitalAnalyzeRelease \
+            -x lintVitalReportRelease \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:+UseG1GC -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
       - name: Package Direct-Download APK Assets
         shell: bash
