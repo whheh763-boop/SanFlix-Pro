@@ -35,16 +35,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.3.1"
 
       - name: Setup Android SDK 36.1 & Accept Licenses
         shell: bash
@@ -53,16 +55,23 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-          SDK_MANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDK_MANAGER" ]; then
+          SDK_MANAGER=$(find "$SDK_ROOT" -type f -name sdkmanager 2>/dev/null | head -n1)
+          if [ -z "$SDK_MANAGER" ]; then
             SDK_MANAGER=$(command -v sdkmanager || true)
           fi
+          echo "Using sdkmanager: ${SDK_MANAGER:-NOT_FOUND}"
           if [ -n "$SDK_MANAGER" ] && [ -x "$SDK_MANAGER" ]; then
             yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-            "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36.1" "build-tools;36.0.0" "platform-tools"
+            "$SDK_MANAGER" --sdk_root="$SDK_ROOT" \
+              "platforms;android-36.1" \
+              "platforms;android-36" \
+              "build-tools;36.0.0" \
+              "platform-tools"
           else
-            echo "Warning: sdkmanager not found; relying on pre-installed Android SDK."
+            echo "::error title=Android SDK Missing::sdkmanager was not found under ${SDK_ROOT}"
+            exit 1
           fi
+          ls -la "${SDK_ROOT}/platforms"
 
       - name: Resolve version and release tag
         id: meta
@@ -101,6 +110,9 @@ jobs:
         id: signing
         shell: bash
         run: |
+          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          fi
           KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
           rm -f "$KEYSTORE_FILE"
           if [ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" ] && [ -n "${{ secrets.STORE_PASSWORD }}" ] && [ -n "${{ secrets.KEY_PASSWORD }}" ]; then
@@ -127,13 +139,13 @@ jobs:
           ls -lh "$KEYSTORE_FILE"
           echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
 
-      - name: Make gradlew executable
-        run: chmod +x gradlew
-
       - name: Build Signed Release APK
         timeout-minutes: 25
+        shell: bash
         run: |
-          ./gradlew :app:assembleRelease \
+          set +e
+          gradle --version
+          gradle :app:assembleRelease \
             --no-daemon \
             --no-configuration-cache \
             --console=plain \
@@ -142,7 +154,25 @@ jobs:
             -x lintVitalRelease \
             -x lintVitalAnalyzeRelease \
             -x lintVitalReportRelease \
-            -Dorg.gradle.jvmargs="-Xmx3072m -XX:+UseG1GC -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:+UseG1GC -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            2>&1 | tee build.log
+          BUILD_EXIT=${PIPESTATUS[0]}
+          if [ "$BUILD_EXIT" -ne 0 ]; then
+            SUMMARY=$(grep -E "FAILURE:|What went wrong:|Caused by:|Execution failed for task|^e: " build.log | head -n 15 | tr '\n' ' | ' | cut -c1-900)
+            if [ -z "$SUMMARY" ]; then
+              SUMMARY=$(tail -n 20 build.log | tr '\n' ' | ' | cut -c1-900)
+            fi
+            echo "::error title=Gradle Failure Reason::${SUMMARY}"
+            {
+              echo "### Build Signed Release APK Failed (exit ${BUILD_EXIT})"
+              echo '```text'
+              grep -nE "FAILURE:|What went wrong:|Caused by:|Execution failed for task|^e: " build.log | head -n 30 || true
+              echo "--- LAST 40 LINES ---"
+              tail -n 40 build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$BUILD_EXIT"
+          fi
 
       - name: Package Direct-Download APK Assets
         shell: bash
@@ -150,7 +180,7 @@ jobs:
           mkdir -p dist
           APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
           if [ -z "$APK_SRC" ]; then
-            echo "Error: Release APK not found!"
+            echo "::error title=APK Missing::Release APK not found under app/build/outputs/apk/release"
             exit 1
           fi
           cp "$APK_SRC" "dist/SanFlix-Pro.apk"
