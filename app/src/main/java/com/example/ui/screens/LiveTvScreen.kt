@@ -64,20 +64,16 @@ fun LiveTvScreen(
     channels: List<LiveChannel>,
     onChannelClicked: (LiveChannel) -> Unit
 ) {
-    // Strictly enforce verified official channel logos & live HTTPS streams (excluding News)
     val verifiedChannels = remember(channels) {
         channels.filter { ch ->
             ch.name.isNotBlank() &&
                 !ch.category.equals("News", ignoreCase = true) &&
-                ch.logoUrl.trim().startsWith("https://") &&
-                !ch.logoUrl.substringBefore('?').endsWith(".svg", ignoreCase = true) &&
-                ch.streamUrl.trim().startsWith("https://") &&
                 !ch.streamUrl.contains("example.com", ignoreCase = true)
         }.distinctBy { it.id }
     }
 
     val categories = remember(verifiedChannels) {
-        val preferredOrder = listOf("Movies", "Serials", "Kids", "Sports", "Music")
+        val preferredOrder = listOf("Music", "Sports", "Kids", "Nepali Movies")
         val dynamicCats = verifiedChannels.map { it.category.trim() }
             .filter { it.isNotBlank() && !it.equals("News", ignoreCase = true) }
             .distinct()
@@ -90,7 +86,7 @@ fun LiveTvScreen(
             addAll(ordered)
         }
     }
-    val regions = listOf("All Regions", "Nepal", "India", "Global")
+    val regions = listOf("All Regions", "India", "Nepal")
 
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
     var selectedRegion by rememberSaveable { mutableStateOf("All Regions") }
@@ -426,32 +422,68 @@ private fun LiveTvGridCard(
                     )
                     .border(1.dp, accent.copy(alpha = 0.32f), RoundedCornerShape(12.dp))
             ) {
-                // High-contrast rounded plate ensuring official broadcaster logos stay sharp on dark OTT cards
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth(0.70f)
-                        .height(54.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.96f))
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    HomeAsyncImage(
-                        url = channel.logoUrl,
-                        contentDescription = "${channel.name} official logo",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit
-                    )
+                // High-contrast plate for official broadcaster logos (with branded monogram fallback)
+                val hasValidLogo = channel.logoUrl.trim().startsWith("https://") &&
+                    !channel.logoUrl.substringBefore('?').endsWith(".svg", ignoreCase = true)
+                if (hasValidLogo) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth(0.70f)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.96f))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        HomeAsyncImage(
+                            url = channel.logoUrl,
+                            contentDescription = "${channel.name} official logo",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth(0.74f)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        accent.copy(alpha = 0.92f),
+                                        Color(0xFF14141C)
+                                    )
+                                )
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = channel.badgeText.ifBlank { channel.name.take(8).uppercase() },
+                            fontFamily = BebasNeueFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 18.sp,
+                            letterSpacing = 1.4.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
 
                 // Pulsing LIVE badge top-left
+                val hasStream = channel.streamUrl.trim().startsWith("http")
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(7.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(DetailPalette.Crimson)
+                        .background(if (hasStream) DetailPalette.Crimson else Color(0xFF27272A))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -459,12 +491,12 @@ private fun LiveTvGridCard(
                     Box(
                         modifier = Modifier
                             .size(5.dp)
-                            .alpha(pulseAlpha)
+                            .alpha(if (hasStream) pulseAlpha else 0.7f)
                             .clip(CircleShape)
-                            .background(Color.White)
+                            .background(if (hasStream) Color.White else DetailPalette.Gold)
                     )
                     Text(
-                        text = "LIVE",
+                        text = if (hasStream) "LIVE" else "TV",
                         fontFamily = PlusJakartaFontFamily,
                         fontWeight = FontWeight.Black,
                         fontSize = 8.sp,

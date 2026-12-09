@@ -88,6 +88,8 @@ fun AdminStudioScreen(
     supportConfig: SupportConfig,
     activeLiveChannelsCount: Int,
     firestoreLiveChannelsCount: Int,
+    savedTmdbApiKey: String = "",
+    onSaveTmdbApiKey: (String) -> Unit = {},
     onSignInAdminGoogle: () -> Unit,
     onRefreshLiveFeeds: () -> Unit,
     onSyncOfficialLiveToCms: (onResult: (Boolean, String) -> Unit) -> Unit,
@@ -364,6 +366,8 @@ fun AdminStudioScreen(
                     AdminStudioTab.CONTENT_INJECTOR -> AdminContentInjectorTab(
                         publishedItems = publishedItems,
                         incomingDraft = incomingDraft,
+                        savedTmdbApiKey = savedTmdbApiKey,
+                        onSaveTmdbApiKey = onSaveTmdbApiKey,
                         onConsumeIncomingDraft = { incomingDraft = null },
                         onScrapeTmdb = onScrapeTmdb,
                         onValidateStreamUrl = onValidateStreamUrl,

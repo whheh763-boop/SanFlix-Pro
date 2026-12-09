@@ -29,12 +29,14 @@ import com.example.data.tmdb.TmdbRepository
 import com.example.notifications.NotificationTopicManager
 import com.example.ui.theme.SanFlixThemePreset
 import com.google.firebase.Timestamp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -46,7 +48,8 @@ class SanFlixViewModel(
     private val localPrefs: LocalPreferencesStore,
     private val currentUserId: String?,
     private val currentUserEmail: String?,
-    private val currentUserDisplayName: String
+    private val currentUserDisplayName: String,
+    private val currentUserEmailVerified: Boolean = false
 ) : ViewModel() {
 
     companion object {
@@ -55,8 +58,10 @@ class SanFlixViewModel(
         private const val SESSION_EXIT_GRACE_MS = 5L * 60L * 1000L
     }
 
+    val isFirebaseConfigured: Boolean = repository.isConfigured
     val isSignedIn: Boolean = currentUserId != null
     val isAdminUser: Boolean = currentUserId != null &&
+        currentUserEmailVerified &&
         currentUserEmail.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
 
     private val tmdbRepository = TmdbRepository()
@@ -78,6 +83,7 @@ class SanFlixViewModel(
     // Live Firebase admin_config/ads (readable in Guest Mode and Signed-In Mode)
     val adminAdsConfig: StateFlow<AdminAdsConfig> = repository.observeAdminAdsConfig()
         .catch { err ->
+            if (err is CancellationException) throw err
             Log.w(TAG, "Admin ads config listener notice: ${err.message}")
             emit(AdminAdsConfig())
         }
@@ -90,6 +96,7 @@ class SanFlixViewModel(
     // Live Firebase admin_config/app_update
     val appUpdateConfig: StateFlow<AppUpdateConfig?> = repository.observeAppUpdateConfig()
         .catch { err ->
+            if (err is CancellationException) throw err
             Log.w(TAG, "App update config listener notice: ${err.message}")
             emit(null)
         }
@@ -102,6 +109,7 @@ class SanFlixViewModel(
     // Live Firebase admin_config/support (Dynamic WhatsApp Help & Support)
     val supportConfig: StateFlow<SupportConfig> = repository.observeSupportConfig()
         .catch { err ->
+            if (err is CancellationException) throw err
             Log.w(TAG, "Support config listener notice: ${err.message}")
             emit(SupportConfig())
         }
@@ -115,6 +123,7 @@ class SanFlixViewModel(
     private val moviesFlow = repository.observeMovies()
         .onEach { _isCatalogLoaded.value = true }
         .catch { err ->
+            if (err is CancellationException) throw err
             Log.w(TAG, "Movies listener error: ${err.message}")
             _isCatalogLoaded.value = true
             emit(emptyList())
@@ -123,6 +132,7 @@ class SanFlixViewModel(
     private val webSeriesFlow = repository.observeWebSeries()
         .onEach { _isCatalogLoaded.value = true }
         .catch { err ->
+            if (err is CancellationException) throw err
             Log.w(TAG, "Web series listener error: ${err.message}")
             _isCatalogLoaded.value = true
             emit(emptyList())
@@ -151,6 +161,7 @@ class SanFlixViewModel(
     // Live Firestore Live TV CMS channels (takes priority over dynamic official FTA feeds)
     private val firestoreLiveChannelsFlow = repository.observeLiveTv()
         .catch { err ->
+            if (err is CancellationException) throw err
             Log.w(TAG, "Live TV listener error: ${err.message}")
             emit(emptyList())
         }
@@ -254,6 +265,7 @@ class SanFlixViewModel(
     private val firestoreReportsFlow = if (isAdminUser) {
         repository.observeBrokenLinkReports()
             .catch { err ->
+                if (err is CancellationException) throw err
                 Log.w(TAG, "Reports listener notice: ${err.message}")
                 emit(emptyList())
             }
@@ -282,6 +294,7 @@ class SanFlixViewModel(
         if (isAdminUser) {
             repository.observeRegisteredUsers()
                 .catch { err ->
+                    if (err is CancellationException) throw err
                     Log.w(TAG, "Users listener notice: ${err.message}")
                     emit(emptyList())
                 }
@@ -297,6 +310,7 @@ class SanFlixViewModel(
     // Strictly 100% Admin-published Firestore actresses (ZERO auto-fetched TMDB fallback)
     private val firestoreActressesFlow = repository.observeActresses()
         .catch { err ->
+            if (err is CancellationException) throw err
             Log.w(TAG, "Actresses listener error: ${err.message}")
             emit(emptyList())
         }
@@ -311,6 +325,7 @@ class SanFlixViewModel(
     // Live Admin Alerts Feed (New Movie/Series Uploads, Live TV Additions, App Version Updates)
     val notifications: StateFlow<List<AdminNotificationItem>> = repository.observeNotifications()
         .catch { err ->
+            if (err is CancellationException) throw err
             Log.w(TAG, "Notifications listener error: ${err.message}")
             emit(emptyList())
         }
@@ -343,6 +358,7 @@ class SanFlixViewModel(
         if (currentUserId != null) {
             repository.observeMyList(currentUserId)
                 .catch { err ->
+                    if (err is CancellationException) throw err
                     Log.w(TAG, "MyList listener error: ${err.message}")
                     emit(emptyList())
                 }
@@ -359,6 +375,7 @@ class SanFlixViewModel(
         if (currentUserId != null) {
             repository.observeWatchHistory(currentUserId)
                 .catch { err ->
+                    if (err is CancellationException) throw err
                     Log.w(TAG, "Watch history listener error: ${err.message}")
                     emit(emptyList())
                 }
@@ -411,7 +428,8 @@ class SanFlixViewModel(
 
     private fun syncUserProfileToCloud(uid: String) {
         viewModelScope.launch {
-            val prefs = localPreferences.value
+            val prefs = runCatching { localPrefs.preferencesFlow.first() }
+                .getOrDefault(localPreferences.value)
             repository.upsertUserProfile(
                 userId = uid,
                 displayName = currentUserDisplayName,
@@ -1030,8 +1048,18 @@ class SanFlixViewModel(
         }
     }
 
+    fun saveTmdbApiKeyOverride(apiKey: String) {
+        viewModelScope.launch {
+            localPrefs.setTmdbApiKeyOverride(apiKey)
+        }
+    }
+
     suspend fun scrapeTmdbAutoFill(query: String, preferSeries: Boolean): TmdbAutoFillResult? {
-        return tmdbRepository.scrapeByQueryOrLink(query, preferSeries)
+        return tmdbRepository.scrapeByQueryOrLink(
+            rawInput = query,
+            preferSeries = preferSeries,
+            runtimeApiKey = localPreferences.value.tmdbApiKeyOverride
+        )
     }
 
     suspend fun validateStreamUrl(url: String): StreamValidationResult {
@@ -1043,9 +1071,12 @@ class SanFlixViewModel(
             val latestChannels = liveTvFeedRepository.fetchDynamicOfficialLiveChannels()
                 .ifEmpty { DefaultLiveTvCatalog.verifiedOfficialChannels }
             _dynamicOfficialLiveChannels.value = latestChannels
-            repository.bulkImportLiveChannels(latestChannels).fold(
+            repository.bulkImportLiveChannels(
+                channels = latestChannels,
+                deleteLegacyIds = DefaultLiveTvCatalog.LEGACY_REMOVED_CHANNEL_IDS
+            ).fold(
                 onSuccess = { count ->
-                    onResult(true, "Synced $count verified official Live TV channels to Firestore CMS")
+                    onResult(true, "Synced $count Live TV channels & cleaned old channels in Firestore CMS")
                 },
                 onFailure = { err ->
                     val msg = if (!isAdminUser) {

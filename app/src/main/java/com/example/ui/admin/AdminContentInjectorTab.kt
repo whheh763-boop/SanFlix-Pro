@@ -80,6 +80,8 @@ private val STREAM_TYPE_OPTIONS = listOf(
 internal fun AdminContentInjectorTab(
     publishedItems: List<AdminPublishedItem>,
     incomingDraft: AdminContentPackage?,
+    savedTmdbApiKey: String = "",
+    onSaveTmdbApiKey: (String) -> Unit = {},
     onConsumeIncomingDraft: () -> Unit,
     onScrapeTmdb: suspend (query: String, preferSeries: Boolean) -> TmdbAutoFillResult?,
     onValidateStreamUrl: suspend (url: String) -> StreamValidationResult,
@@ -94,6 +96,8 @@ internal fun AdminContentInjectorTab(
     var collection by remember { mutableStateOf("movies") }
     var scrapeQuery by remember { mutableStateOf("") }
     var isScraping by remember { mutableStateOf(false) }
+    var showTmdbKeyEditor by remember { mutableStateOf(false) }
+    var tmdbKeyDraft by remember(savedTmdbApiKey) { mutableStateOf(savedTmdbApiKey) }
 
     var title by remember { mutableStateOf("") }
     var tmdbId by remember { mutableStateOf("") }
@@ -405,13 +409,86 @@ internal fun AdminContentInjectorTab(
 
                 // TMDB / IMDb Auto-Fill Bar
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "TMDB / IMDb Auto-Fill",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        color = Color(0xFF93C5FD)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "TMDB / IMDb Auto-Fill",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            color = Color(0xFF93C5FD)
+                        )
+                        val hasCustomKey = savedTmdbApiKey.isNotBlank()
+                        Surface(
+                            onClick = { showTmdbKeyEditor = !showTmdbKeyEditor },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (hasCustomKey) AdminPalette.Emerald.copy(alpha = 0.16f)
+                            else AdminPalette.Amber.copy(alpha = 0.14f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasCustomKey) AdminPalette.Emerald.copy(alpha = 0.45f)
+                                else AdminPalette.Amber.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier.testTag("admin_tmdb_key_toggle_btn")
+                        ) {
+                            Text(
+                                text = if (hasCustomKey) "TMDB Key ✓" else "Set TMDB Key",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.5.sp,
+                                color = if (hasCustomKey) Color(0xFF6EE7B7) else Color(0xFFFCD34D),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    if (showTmdbKeyEditor) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AdminInputField(
+                                value = tmdbKeyDraft,
+                                onValueChange = { tmdbKeyDraft = it },
+                                placeholder = "Paste TMDB v3 API Key or v4 Bearer Token",
+                                modifier = Modifier.weight(1f),
+                                testTag = "admin_tmdb_key_input"
+                            )
+                            Surface(
+                                onClick = {
+                                    onSaveTmdbApiKey(tmdbKeyDraft.trim())
+                                    showTmdbKeyEditor = false
+                                    onToast(
+                                        if (tmdbKeyDraft.trim().isEmpty()) "Cleared custom TMDB key (using Live Fallback)"
+                                        else "TMDB API Key saved — ready to Auto-Fill!"
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = AdminPalette.Emerald,
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("admin_tmdb_key_save_btn")
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Save",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = Color.Black
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -435,7 +512,7 @@ internal fun AdminContentInjectorTab(
                                     val result = onScrapeTmdb(scrapeQuery, collection == "web_series")
                                     isScraping = false
                                     if (result == null) {
-                                        onToast("No TMDB match found (check TMDB_API_KEY in Secrets)")
+                                        onToast("No match found — check title/link or internet connection")
                                     } else {
                                         title = result.title
                                         tmdbId = result.tmdbId
@@ -454,7 +531,7 @@ internal fun AdminContentInjectorTab(
                                             collection = "web_series"
                                             mediaFormat = "Web Series"
                                         }
-                                        onToast("Auto-filled \"${result.title}\" from TMDB")
+                                        onToast("Auto-filled \"${result.title}\" via ${result.sourceLabel}")
                                     }
                                 }
                             },

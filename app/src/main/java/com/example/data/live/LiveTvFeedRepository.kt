@@ -13,144 +13,89 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Dynamic Live TV Feed & CMS Parser.
- * Pulls live, officially published free-to-air (FTA) & FAST broadcaster HLS playlists for
- * Movies, Serials/Entertainment, Kids/Animation, and Sports — strictly excluding News channels.
- *
- * Enforces:
- * - Valid HTTPS stream URL (zero stream.example.com placeholders)
- * - Valid official channel logo PNG/JPG/WebP URL (zero generic/placeholder icons or raw SVGs)
- * - Zero News channels
+ * Curated Live TV Feed & CMS Parser.
+ * Keeps strictly the 22 requested SanFlix-Pro Live TV channels (Music, Sports, Kids, Nepali Movies)
+ * and optionally enriches their live HTTPS stream URLs from public iptv-org playlists
+ * without injecting unrelated old channels.
  */
 class LiveTvFeedRepository {
 
     companion object {
         private const val TAG = "LiveTvFeedRepository"
 
-        const val IPTV_MOVIES_URL = "https://iptv-org.github.io/iptv/categories/movies.m3u"
-        const val IPTV_SERIES_URL = "https://iptv-org.github.io/iptv/categories/series.m3u"
-        const val IPTV_ENTERTAINMENT_URL = "https://iptv-org.github.io/iptv/categories/entertainment.m3u"
-        const val IPTV_KIDS_URL = "https://iptv-org.github.io/iptv/categories/kids.m3u"
-        const val IPTV_ANIMATION_URL = "https://iptv-org.github.io/iptv/categories/animation.m3u"
         const val IPTV_INDIA_URL = "https://iptv-org.github.io/iptv/countries/in.m3u"
+        const val IPTV_NEPAL_URL = "https://iptv-org.github.io/iptv/countries/np.m3u"
+        const val IPTV_MUSIC_URL = "https://iptv-org.github.io/iptv/categories/music.m3u"
         const val IPTV_SPORTS_URL = "https://iptv-org.github.io/iptv/categories/sports.m3u"
+        const val IPTV_KIDS_URL = "https://iptv-org.github.io/iptv/categories/kids.m3u"
 
         private val ATTR_REGEX = Regex("""([a-zA-Z0-9_-]+)="([^"]*)"""")
-
-        private val FEATURED_KEYWORDS = listOf(
-            "b4u", "shemaroo", "dangal", "gubbare", "pbs kids", "rakuten",
-            "filmrise", "plex", "goldmines", "manoranjan", "zing", "cartoon",
-            "kids", "cinema", "movies", "red bull", "anime", "toon"
-        )
 
         private val NEWS_EXCLUSION_KEYWORDS = listOf(
             "news", "khabar", "samachar", "aaj tak", "abp", "ndtv", "republic",
             "times now", "cnn", "bbc ", "al jazeera", "dw ", "euronews",
             "france 24", "nhk", "cnbc", "bloomberg", "wion", "tv9", "news18",
-            "news24", "india tv", "dd news", "kantipur tv", "ap1", "avenues",
+            "news24", "india tv", "dd news", "ap1", "avenues",
             "headline", "bulletin", "press tv", "rt ", "fox business", "msnbc"
         )
     }
 
     /**
-     * Fetches live official free-to-air Movie, Serials/Entertainment, Kids/Animation,
-     * India non-news, and Sports channels dynamically.
-     * Strictly excludes News channels and any entry missing an official logo or HTTPS HLS stream.
+     * Returns strictly the 22 curated channels from DefaultLiveTvCatalog, dynamically enriching
+     * any channel whose live stream URL is found in public India/Nepal/category M3U playlists.
+     * Never injects unrelated external channels.
      */
     suspend fun fetchDynamicOfficialLiveChannels(): List<LiveChannel> = withContext(Dispatchers.IO) {
-        coroutineScope {
-            val moviesJob = async {
-                fetchM3uFromUrl(
-                    playlistUrl = IPTV_MOVIES_URL,
-                    defaultRegion = "Global",
-                    defaultLanguage = "English",
-                    forcedCategory = "Movies",
-                    maxItems = 25
-                )
-            }
-            val seriesJob = async {
-                fetchM3uFromUrl(
-                    playlistUrl = IPTV_SERIES_URL,
-                    defaultRegion = "Global",
-                    defaultLanguage = "English",
-                    forcedCategory = "Serials",
-                    maxItems = 18
-                )
-            }
-            val entertainmentJob = async {
-                fetchM3uFromUrl(
-                    playlistUrl = IPTV_ENTERTAINMENT_URL,
-                    defaultRegion = "Global",
-                    defaultLanguage = "English",
-                    forcedCategory = "Serials",
-                    maxItems = 18
-                )
-            }
-            val kidsJob = async {
-                fetchM3uFromUrl(
-                    playlistUrl = IPTV_KIDS_URL,
-                    defaultRegion = "Global",
-                    defaultLanguage = "English",
-                    forcedCategory = "Kids",
-                    maxItems = 22
-                )
-            }
-            val animationJob = async {
-                fetchM3uFromUrl(
-                    playlistUrl = IPTV_ANIMATION_URL,
-                    defaultRegion = "Global",
-                    defaultLanguage = "English",
-                    forcedCategory = "Kids",
-                    maxItems = 15
-                )
-            }
-            val indiaJob = async {
-                fetchM3uFromUrl(
-                    playlistUrl = IPTV_INDIA_URL,
-                    defaultRegion = "India",
-                    defaultLanguage = "Hindi",
-                    forcedCategory = null,
-                    maxItems = 40
-                )
-            }
-            val sportsJob = async {
-                fetchM3uFromUrl(
-                    playlistUrl = IPTV_SPORTS_URL,
-                    defaultRegion = "Global",
-                    defaultLanguage = "English",
-                    forcedCategory = "Sports",
-                    maxItems = 12
-                )
-            }
+        val baseChannels = DefaultLiveTvCatalog.verifiedOfficialChannels
+        val fetchedCandidates = coroutineScope {
+            val indiaJob = async { fetchM3uFromUrl(IPTV_INDIA_URL, "India", "Hindi", maxItems = 250) }
+            val nepalJob = async { fetchM3uFromUrl(IPTV_NEPAL_URL, "Nepal", "Nepali", maxItems = 120) }
+            val musicJob = async { fetchM3uFromUrl(IPTV_MUSIC_URL, "India", "Hindi", "Music", maxItems = 120) }
+            val sportsJob = async { fetchM3uFromUrl(IPTV_SPORTS_URL, "India", "English", "Sports", maxItems = 120) }
+            val kidsJob = async { fetchM3uFromUrl(IPTV_KIDS_URL, "India", "Hindi", "Kids", maxItems = 120) }
 
-            val merged = LinkedHashMap<String, LiveChannel>()
-            val seenIds = HashSet<String>()
-
-            fun addValid(list: List<LiveChannel>) {
-                for (ch in list) {
-                    if (!isValidOfficialChannel(ch)) continue
-                    val key = ch.name.trim().lowercase()
-                    if (!merged.containsKey(key) && seenIds.add(ch.id)) {
-                        merged[key] = ch
-                    }
-                }
+            buildList {
+                addAll(indiaJob.await())
+                addAll(nepalJob.await())
+                addAll(musicJob.await())
+                addAll(sportsJob.await())
+                addAll(kidsJob.await())
             }
+        }
 
-            // Verified core Indian & Global Movies, Serials, Kids & Sports broadcasters first
-            addValid(DefaultLiveTvCatalog.verifiedOfficialChannels)
-            // Dynamic India Movies/Serials/Kids (all News auto-excluded)
-            addValid(indiaJob.await())
-            // Dynamic Global Movies, Serials, Kids & Sports
-            addValid(moviesJob.await())
-            addValid(seriesJob.await())
-            addValid(entertainmentJob.await())
-            addValid(kidsJob.await())
-            addValid(animationJob.await())
-            addValid(sportsJob.await())
+        if (fetchedCandidates.isEmpty()) return@withContext baseChannels
 
-            merged.values.toList()
+        baseChannels.map { curated ->
+            val match = findBestMatchingFeed(curated.name, fetchedCandidates)
+            if (match != null) {
+                curated.copy(
+                    streamUrl = curated.streamUrl.ifBlank { match.streamUrl },
+                    logoUrl = curated.logoUrl.ifBlank { match.logoUrl }
+                )
+            } else {
+                curated
+            }
         }
     }
+
+    private fun findBestMatchingFeed(targetName: String, candidates: List<LiveChannel>): LiveChannel? {
+        val normalizedTarget = normalizeMatchKey(targetName)
+        if (normalizedTarget.isEmpty()) return null
+        return candidates.firstOrNull { candidate ->
+            val key = normalizeMatchKey(candidate.name)
+            key == normalizedTarget
+        } ?: candidates.firstOrNull { candidate ->
+            val key = normalizeMatchKey(candidate.name)
+            normalizedTarget.length >= 4 && (key.startsWith(normalizedTarget) || normalizedTarget.startsWith(key))
+        }
+    }
+
+    private fun normalizeMatchKey(raw: String): String =
+        raw.lowercase()
+            .replace("hd", "")
+            .replace("india", "")
+            .replace(Regex("[^a-z0-9]+"), "")
+            .trim()
 
     suspend fun fetchM3uFromUrl(
         playlistUrl: String,
@@ -194,7 +139,6 @@ class LiveTvFeedRepository {
                     attrs["tvg-name"].orEmpty().trim()
                 }
 
-                // Locate next non-comment stream URL line
                 var streamUrl = ""
                 var j = i + 1
                 while (j < lines.size) {
@@ -223,29 +167,27 @@ class LiveTvFeedRepository {
                 if (!skipUnreliable &&
                     !isNews &&
                     cleanName.isNotBlank() &&
-                    isValidHttpsImage(logoUrl) &&
                     isValidLiveStreamUrl(streamUrl)
                 ) {
                     val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(28)
                     val uniqueHash = (cleanName.lowercase() + "|" + streamUrl.trim()).hashCode().toUInt().toString(16)
                     val detectedRegion = detectRegion(cleanName, defaultRegion)
-                    val featured = FEATURED_KEYWORDS.any { cleanName.contains(it, ignoreCase = true) }
                     val accentHex = accentForCategory(normalizedCategory)
                     results.add(
                         LiveChannel(
-                            id = "fta_${detectedRegion.lowercase()}_${slug.ifBlank { "ch" }}_$uniqueHash",
+                            id = "cms_${detectedRegion.lowercase()}_${slug.ifBlank { "ch" }}_$uniqueHash",
                             name = cleanName,
                             badgeText = cleanName.take(6).uppercase(),
                             category = normalizedCategory,
                             region = detectedRegion,
                             language = detectLanguage(cleanName, detectedRegion, defaultLanguage),
                             currentProgram = "$normalizedCategory Live • $detectedRegion",
-                            viewerCountLabel = if (featured) "FEATURED" else "HD",
+                            viewerCountLabel = "HD",
                             accentHex = accentHex,
                             streamUrl = streamUrl,
-                            logoUrl = logoUrl,
+                            logoUrl = if (isValidHttpsImage(logoUrl)) logoUrl else "",
                             qualityBadge = if (rawName.contains("1080", true)) "1080p HD" else "HD LIVE",
-                            isFeatured = featured,
+                            isFeatured = false,
                             liveNow = true,
                             published = true
                         )
@@ -298,7 +240,7 @@ class LiveTvFeedRepository {
                             viewerCountLabel = if (featured) "FEATURED" else "HD",
                             accentHex = accentForCategory(category),
                             streamUrl = streamUrl,
-                            logoUrl = logoUrl,
+                            logoUrl = if (isValidHttpsImage(logoUrl)) logoUrl else "",
                             qualityBadge = "HD LIVE",
                             isFeatured = featured,
                             liveNow = true,
@@ -315,10 +257,12 @@ class LiveTvFeedRepository {
     }
 
     fun isValidOfficialChannel(channel: LiveChannel): Boolean {
-        return channel.name.isNotBlank() &&
-            !isNewsChannel(channel) &&
-            isValidLiveStreamUrl(channel.streamUrl) &&
-            isValidHttpsImage(channel.logoUrl)
+        if (channel.name.isBlank()) return false
+        if (DefaultLiveTvCatalog.isLegacyRemovedChannel(channel)) return false
+        if (isNewsChannel(channel)) return false
+        val stream = channel.streamUrl.trim()
+        if (stream.isNotEmpty() && !isValidLiveStreamUrl(stream)) return false
+        return true
     }
 
     fun isNewsChannel(channel: LiveChannel): Boolean {
@@ -333,7 +277,7 @@ class LiveTvFeedRepository {
 
     private fun isValidLiveStreamUrl(url: String): Boolean {
         val clean = url.trim().lowercase()
-        if (!clean.startsWith("https://")) return false
+        if (!clean.startsWith("https://") && !clean.startsWith("http://")) return false
         if (clean.contains("example.com") || clean.contains("localhost")) return false
         return clean.contains(".m3u8") || clean.contains(".mpd") || clean.contains("/live") || clean.contains("hls")
     }
@@ -351,29 +295,26 @@ class LiveTvFeedRepository {
         val combined = "$raw $name".lowercase()
         return when {
             combined.contains("news") || combined.contains("khabar") || combined.contains("samachar") -> "News"
+            combined.contains("nepali movie") || combined.contains("nepali cinema") || combined.contains("kantipur cineplex") -> "Nepali Movies"
             combined.contains("kid") || combined.contains("cartoon") || combined.contains("toon") ||
-                combined.contains("anim") || combined.contains("gubbare") || combined.contains("pogo") ||
-                combined.contains("nick") || combined.contains("baby") -> "Kids"
-            combined.contains("movie") || combined.contains("cinema") || combined.contains("film") ||
-                combined.contains("kadak") || combined.contains("bollywood") || combined.contains("bhojpuri") ||
-                combined.contains("goldmines") -> "Movies"
-            combined.contains("serial") || combined.contains("series") || combined.contains("drama") ||
-                combined.contains("entertainment") || combined.contains("dangal") || combined.contains("umang") ||
-                combined.contains("general") || combined.contains("family") || combined.contains("comedy") -> "Serials"
-            combined.contains("sport") || combined.contains("cricket") || combined.contains("red bull") -> "Sports"
-            combined.contains("music") || combined.contains("mtv") || combined.contains("9xm") -> "Music"
-            else -> "Serials"
+                combined.contains("anim") || combined.contains("pogo") || combined.contains("nick") ||
+                combined.contains("sony yay") || combined.contains("hungama") -> "Kids"
+            combined.contains("sport") || combined.contains("cricket") || combined.contains("ten 1") ||
+                combined.contains("ten 2") || combined.contains("ten 3") -> "Sports"
+            combined.contains("music") || combined.contains("mtv") || combined.contains("9xm") ||
+                combined.contains("vh1") || combined.contains("zoom") -> "Music"
+            combined.contains("movie") || combined.contains("cinema") || combined.contains("film") -> "Nepali Movies"
+            else -> "Music"
         }
     }
 
     private fun detectRegion(name: String, fallback: String): String {
         val lower = name.lowercase()
         return when {
-            lower.contains("b4u") || lower.contains("shemaroo") || lower.contains("dangal") ||
-                lower.contains("gubbare") || lower.contains("bollywood") || lower.contains("hindi") ||
-                lower.contains("bhojpuri") || lower.contains("tamil") || lower.contains("telugu") ||
-                lower.contains("punjabi") || lower.contains("india") -> "India"
-            lower.contains("nepal") -> "Nepal"
+            lower.contains("nepal") || lower.contains("kantipur") -> "Nepal"
+            lower.contains("india") || lower.contains("b4u") || lower.contains("9xm") ||
+                lower.contains("zoom") || lower.contains("star sports") || lower.contains("sony") ||
+                lower.contains("dd sports") || lower.contains("pogo") || lower.contains("hungama") -> "India"
             else -> fallback
         }
     }
@@ -381,24 +322,19 @@ class LiveTvFeedRepository {
     private fun detectLanguage(name: String, region: String, fallback: String): String {
         val lower = name.lowercase()
         return when {
-            lower.contains("bhojpuri") -> "Bhojpuri"
-            lower.contains("hindi") || lower.contains("b4u") || lower.contains("shemaroo") ||
-                lower.contains("dangal") || lower.contains("gubbare") || lower.contains("bollywood") -> "Hindi"
             lower.contains("nepali") || region.equals("Nepal", true) -> "Nepali"
-            lower.contains("tamil") -> "Tamil"
-            lower.contains("telugu") -> "Telugu"
-            lower.contains("punjabi") -> "Punjabi"
-            lower.contains("english") || region.equals("Global", true) -> "English"
+            lower.contains("hindi") || lower.contains("b4u") || lower.contains("9xm") ||
+                lower.contains("pogo") || lower.contains("hungama") -> "Hindi"
+            lower.contains("english") || lower.contains("vh1") -> "English"
             else -> fallback
         }
     }
 
     private fun accentForCategory(category: String): String = when (category) {
-        "Movies" -> "#E50914"
-        "Serials" -> "#A855F7"
-        "Kids" -> "#10B981"
-        "Sports" -> "#F59E0B"
         "Music" -> "#EC4899"
+        "Sports" -> "#F59E0B"
+        "Kids" -> "#10B981"
+        "Nepali Movies" -> "#E50914"
         else -> "#E50914"
     }
 

@@ -101,6 +101,7 @@ import com.example.ui.theme.SanFlixTheme
 import com.example.ui.theme.SanFlixThemePreset
 import com.example.viewmodel.SanFlixViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -152,8 +153,14 @@ class MainActivity : ComponentActivity() {
 
         val localPrefs = LocalPreferencesStore(applicationContext)
         localPrefsStore = localPrefs
+        val firebaseReady = FirebaseApp.getApps(applicationContext).isNotEmpty() ||
+            runCatching { FirebaseApp.initializeApp(applicationContext) != null }.getOrDefault(false)
         val databaseId = getString(R.string.firestore_database_id)
-        val firestore = FirebaseFirestore.getInstance(databaseId)
+        val firestore = if (firebaseReady) {
+            runCatching { FirebaseFirestore.getInstance(databaseId) }.getOrNull()
+        } else {
+            null
+        }
         val repository = SanFlixRepository(firestore)
 
         setContent {
@@ -217,16 +224,23 @@ private fun SanFlixRootApp(
     val context = LocalContext.current
     val credentialManager = remember { CredentialManager.create(context) }
 
+    val firebaseAuth = remember(repository.isConfigured) {
+        if (repository.isConfigured) runCatching { Firebase.auth }.getOrNull() else null
+    }
     var showSplash by rememberSaveable { mutableStateOf(true) }
-    var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
+    var currentUser by remember(firebaseAuth) { mutableStateOf<FirebaseUser?>(firebaseAuth?.currentUser) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
+    DisposableEffect(firebaseAuth) {
+        if (firebaseAuth == null) {
+            onDispose {}
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+            }
+            firebaseAuth.addAuthStateListener(listener)
+            onDispose {
+                firebaseAuth.removeAuthStateListener(listener)
+            }
         }
     }
 
@@ -237,9 +251,11 @@ private fun SanFlixRootApp(
         } else {
             // Direct Guest Mode right after 2.2s Splash — zero startup login wall!
             val uid = currentUser?.uid
-            key(uid ?: "guest_viewer") {
+            val verified = currentUser?.isEmailVerified == true
+            val sessionKey = if (uid != null) "${uid}_$verified" else "guest_viewer"
+            key(sessionKey) {
                 val vm: SanFlixViewModel = viewModel(
-                    key = uid ?: "guest_viewer",
+                    key = sessionKey,
                     factory = viewModelFactory {
                         initializer {
                             SanFlixViewModel(
@@ -249,7 +265,8 @@ private fun SanFlixRootApp(
                                 currentUserEmail = currentUser?.email,
                                 currentUserDisplayName = currentUser?.displayName
                                     ?: currentUser?.email?.substringBefore("@")
-                                    ?: "Guest Viewer"
+                                    ?: "Guest Viewer",
+                                currentUserEmailVerified = verified
                             )
                         }
                     }
@@ -461,6 +478,8 @@ private fun SanFlixMainShell(
             supportConfig = supportConfig,
             activeLiveChannelsCount = liveChannels.size,
             firestoreLiveChannelsCount = firestoreLiveChannelCount,
+            savedTmdbApiKey = localPrefs.tmdbApiKeyOverride,
+            onSaveTmdbApiKey = { key -> viewModel.saveTmdbApiKeyOverride(key) },
             onSignInAdminGoogle = {
                 val act = context.findActivity()
                 if (act != null) {
@@ -798,6 +817,12 @@ private fun SanFlixMainShell(
                                         liveStream = true
                                     )
                                 )
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "${ch.name}: Stream URL not added yet — add .m3u8 in Admin Studio",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
                     )

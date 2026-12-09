@@ -61,8 +61,8 @@ internal fun AdminLiveTvCmsTab(
     onImportJsonToCms: (jsonText: String, onResult: (Boolean, String) -> Unit) -> Unit,
     onToast: (String) -> Unit
 ) {
-    var m3uUrl by remember { mutableStateOf(LiveTvFeedRepository.IPTV_MOVIES_URL) }
-    var selectedRegion by remember { mutableStateOf("Global") }
+    var m3uUrl by remember { mutableStateOf(LiveTvFeedRepository.IPTV_INDIA_URL) }
+    var selectedRegion by remember { mutableStateOf("India") }
     var jsonPayload by remember { mutableStateOf("") }
     var isSyncingOfficial by remember { mutableStateOf(false) }
     var isImportingM3u by remember { mutableStateOf(false) }
@@ -206,11 +206,11 @@ internal fun AdminLiveTvCmsTab(
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     listOf(
-                        Triple("Movies FTA", LiveTvFeedRepository.IPTV_MOVIES_URL, "Global"),
-                        Triple("Serials FTA", LiveTvFeedRepository.IPTV_SERIES_URL, "Global"),
-                        Triple("Kids FTA", LiveTvFeedRepository.IPTV_KIDS_URL, "Global"),
                         Triple("India FTA", LiveTvFeedRepository.IPTV_INDIA_URL, "India"),
-                        Triple("Sports FTA", LiveTvFeedRepository.IPTV_SPORTS_URL, "Global")
+                        Triple("Nepal FTA", LiveTvFeedRepository.IPTV_NEPAL_URL, "Nepal"),
+                        Triple("Music FTA", LiveTvFeedRepository.IPTV_MUSIC_URL, "India"),
+                        Triple("Sports FTA", LiveTvFeedRepository.IPTV_SPORTS_URL, "India"),
+                        Triple("Kids FTA", LiveTvFeedRepository.IPTV_KIDS_URL, "India")
                     ).forEach { (label, url, region) ->
                         val active = m3uUrl.equals(url, ignoreCase = true)
                         Box(

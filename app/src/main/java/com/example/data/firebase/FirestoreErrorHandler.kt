@@ -13,7 +13,7 @@ fun handleFirestoreError(
     operationType: OperationType,
     path: String?
 ): RuntimeException {
-    val user = Firebase.auth.currentUser
+    val user = runCatching { Firebase.auth.currentUser }.getOrNull()
     val diagnostics = buildString {
         append("Firestore ")
         append(operationType.name)

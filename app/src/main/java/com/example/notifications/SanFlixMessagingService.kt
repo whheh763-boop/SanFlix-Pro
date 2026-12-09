@@ -16,6 +16,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -72,6 +73,11 @@ object NotificationTopicManager {
     }
 
     fun syncGlobalTopicSubscription(enabled: Boolean) {
+        val firebaseInitialized = runCatching { FirebaseApp.getInstance() }.isSuccess
+        if (!firebaseInitialized) {
+            Log.d(TAG, "FCM topic sync skipped: FirebaseApp not initialized")
+            return
+        }
         try {
             val messaging = FirebaseMessaging.getInstance()
             if (enabled) {

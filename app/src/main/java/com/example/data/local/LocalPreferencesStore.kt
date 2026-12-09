@@ -32,7 +32,8 @@ data class LocalAppPreferences(
     val lastAppBackgroundAt: Long = 0L,
     val adultHubPin: String = "",
     val recentSearches: List<String> = emptyList(),
-    val recentInterestTags: List<String> = emptyList()
+    val recentInterestTags: List<String> = emptyList(),
+    val tmdbApiKeyOverride: String = ""
 )
 
 class LocalPreferencesStore(private val context: Context) {
@@ -53,6 +54,7 @@ class LocalPreferencesStore(private val context: Context) {
         val ADULT_HUB_PIN = stringPreferencesKey("adult_hub_pin")
         val RECENT_SEARCHES_JSON = stringPreferencesKey("recent_searches_json")
         val RECENT_INTEREST_TAGS_JSON = stringPreferencesKey("recent_interest_tags_json")
+        val TMDB_API_KEY_OVERRIDE = stringPreferencesKey("tmdb_api_key_override")
     }
 
     val preferencesFlow: Flow<LocalAppPreferences> = context.sanFlixDataStore.data.map { prefs ->
@@ -71,7 +73,8 @@ class LocalPreferencesStore(private val context: Context) {
             lastAppBackgroundAt = prefs[Keys.LAST_APP_BACKGROUND_AT] ?: 0L,
             adultHubPin = prefs[Keys.ADULT_HUB_PIN] ?: "",
             recentSearches = decodeStringList(prefs[Keys.RECENT_SEARCHES_JSON]),
-            recentInterestTags = decodeStringList(prefs[Keys.RECENT_INTEREST_TAGS_JSON])
+            recentInterestTags = decodeStringList(prefs[Keys.RECENT_INTEREST_TAGS_JSON]),
+            tmdbApiKeyOverride = prefs[Keys.TMDB_API_KEY_OVERRIDE] ?: ""
         )
     }
 
@@ -186,6 +189,17 @@ class LocalPreferencesStore(private val context: Context) {
                 cleanTags.none { it.equals(existing, ignoreCase = true) }
             }).take(24)
             prefs[Keys.RECENT_INTEREST_TAGS_JSON] = encodeStringList(merged)
+        }
+    }
+
+    suspend fun setTmdbApiKeyOverride(apiKey: String) {
+        context.sanFlixDataStore.edit { prefs ->
+            val clean = apiKey.trim()
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.TMDB_API_KEY_OVERRIDE)
+            } else {
+                prefs[Keys.TMDB_API_KEY_OVERRIDE] = clean
+            }
         }
     }
 

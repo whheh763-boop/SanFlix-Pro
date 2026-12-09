@@ -19,18 +19,50 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 
 class SanFlixRepository(
-    private val db: FirebaseFirestore
+    private val db: FirebaseFirestore?
 ) {
 
+    val isConfigured: Boolean
+        get() = db != null
+
+    companion object {
+        private val ALLOWED_THEMES = setOf("CRIMSON_BLACK", "MIDNIGHT_CYAN", "OBSIDIAN_GOLD")
+    }
+
+    private suspend inline fun <T> runFirestoreCatching(
+        operation: OperationType,
+        path: String,
+        crossinline block: suspend (FirebaseFirestore) -> T
+    ): Result<T> {
+        val firestore = db ?: return Result.failure(
+            IllegalStateException("Firebase is not configured in this APK build (google-services.json missing).")
+        )
+        return try {
+            Result.success(block(firestore))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            handleFirestoreError(e, operation, path)
+            Result.failure(e)
+        }
+    }
+
     fun observeAdminAdsConfig(): Flow<AdminAdsConfig> = callbackFlow {
+        val firestore = db
+        if (firestore == null) {
+            trySend(AdminAdsConfig())
+            close()
+            return@callbackFlow
+        }
         val path = "admin_config/ads"
-        val registration = db.collection("admin_config")
+        val registration = firestore.collection("admin_config")
             .document("ads")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
@@ -65,8 +97,14 @@ class SanFlixRepository(
     }
 
     fun observeSupportConfig(): Flow<SupportConfig> = callbackFlow {
+        val firestore = db
+        if (firestore == null) {
+            trySend(SupportConfig())
+            close()
+            return@callbackFlow
+        }
         val path = "admin_config/support"
-        val registration = db.collection("admin_config")
+        val registration = firestore.collection("admin_config")
             .document("support")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
@@ -103,8 +141,14 @@ class SanFlixRepository(
     }
 
     fun observeAppUpdateConfig(): Flow<AppUpdateConfig?> = callbackFlow {
+        val firestore = db
+        if (firestore == null) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
         val path = "admin_config/app_update"
-        val registration = db.collection("admin_config")
+        val registration = firestore.collection("admin_config")
             .document("app_update")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
@@ -169,7 +213,13 @@ class SanFlixRepository(
         collectionName: String,
         defaultIsSeries: Boolean
     ): Flow<List<CatalogTitle>> = callbackFlow {
-        val registration = db.collection(collectionName)
+        val firestore = db
+        if (firestore == null) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val registration = firestore.collection(collectionName)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(handleFirestoreError(error, OperationType.LIST, collectionName))
@@ -184,8 +234,14 @@ class SanFlixRepository(
     }
 
     fun observeLiveTv(): Flow<List<LiveChannel>> = callbackFlow {
+        val firestore = db
+        if (firestore == null) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
         val path = "live_tv"
-        val registration = db.collection(path)
+        val registration = firestore.collection(path)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(handleFirestoreError(error, OperationType.LIST, path))
@@ -200,8 +256,14 @@ class SanFlixRepository(
     }
 
     fun observeActresses(): Flow<List<ActressProfile>> = callbackFlow {
+        val firestore = db
+        if (firestore == null) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
         val path = "actresses"
-        val registration = db.collection(path)
+        val registration = firestore.collection(path)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(handleFirestoreError(error, OperationType.LIST, path))
@@ -216,8 +278,14 @@ class SanFlixRepository(
     }
 
     fun observeNotifications(): Flow<List<AdminNotificationItem>> = callbackFlow {
+        val firestore = db
+        if (firestore == null) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
         val path = "notifications"
-        val registration = db.collection(path)
+        val registration = firestore.collection(path)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(handleFirestoreError(error, OperationType.LIST, path))
@@ -232,8 +300,14 @@ class SanFlixRepository(
     }
 
     fun observeBrokenLinkReports(): Flow<List<BrokenLinkReport>> = callbackFlow {
+        val firestore = db
+        if (firestore == null) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
         val path = "reports"
-        val registration = db.collection(path)
+        val registration = firestore.collection(path)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(handleFirestoreError(error, OperationType.LIST, path))
@@ -261,8 +335,14 @@ class SanFlixRepository(
     }
 
     fun observeRegisteredUsers(): Flow<List<UserProfile>> = callbackFlow {
+        val firestore = db
+        if (firestore == null) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
         val path = "users"
-        val registration = db.collection(path)
+        val registration = firestore.collection(path)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(handleFirestoreError(error, OperationType.LIST, path))
@@ -285,12 +365,13 @@ class SanFlixRepository(
         contentTitle: String,
         failedUrl: String,
         description: String
-    ): Result<String> = runCatching {
-        val docRef = db.collection("reports").document()
+    ): Result<String> = runFirestoreCatching(OperationType.CREATE, "reports") { firestore ->
+        val docRef = firestore.collection("reports").document()
+        val safeTitle = contentTitle.trim().ifBlank { "Untitled Content" }.take(200)
         val payload = mapOf(
-            "contentId" to contentId.take(120),
-            "collection" to collection.ifBlank { "movies" }.take(30),
-            "contentTitle" to contentTitle.trim().take(200),
+            "contentId" to contentId.trim().take(120),
+            "collection" to collection.trim().ifBlank { "movies" }.take(30),
+            "contentTitle" to safeTitle,
             "failedUrl" to failedUrl.trim().take(1000),
             "description" to description.trim().take(600),
             "resolved" to false,
@@ -299,8 +380,6 @@ class SanFlixRepository(
         )
         docRef.set(payload).await()
         docRef.id
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.CREATE, "reports")
     }
 
     suspend fun resolveBrokenLinkReport(
@@ -308,7 +387,7 @@ class SanFlixRepository(
         collection: String,
         contentId: String,
         newStreamUrl: String
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runFirestoreCatching(OperationType.UPDATE, "reports/$reportId") { firestore ->
         val cleanUrl = newStreamUrl.trim()
         if (cleanUrl.isNotBlank() && contentId.isNotBlank() && !contentId.startsWith("tmdb_")) {
             val targetCollection = when (collection.lowercase()) {
@@ -316,7 +395,7 @@ class SanFlixRepository(
                 "live_tv" -> "live_tv"
                 else -> "movies"
             }
-            db.collection(targetCollection)
+            firestore.collection(targetCollection)
                 .document(contentId)
                 .set(
                     mapOf(
@@ -327,7 +406,7 @@ class SanFlixRepository(
                 )
                 .await()
         }
-        db.collection("reports")
+        firestore.collection("reports")
             .document(reportId)
             .set(
                 mapOf(
@@ -338,14 +417,17 @@ class SanFlixRepository(
                 SetOptions.merge()
             )
             .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.UPDATE, "reports/$reportId")
     }
 
     fun observeMyList(userId: String): Flow<List<MyListEntry>> = callbackFlow {
+        val firestore = db
+        if (firestore == null || userId.isBlank()) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
         val path = "users/$userId/my_list"
-        val registration = db.collection("users")
+        val registration = firestore.collection("users")
             .document(userId)
             .collection("my_list")
             .orderBy("addedAt", Query.Direction.DESCENDING)
@@ -366,8 +448,14 @@ class SanFlixRepository(
     }
 
     fun observeWatchHistory(userId: String): Flow<List<WatchHistoryEntry>> = callbackFlow {
+        val firestore = db
+        if (firestore == null || userId.isBlank()) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
         val path = "users/$userId/watch_history"
-        val registration = db.collection("users")
+        val registration = firestore.collection("users")
             .document(userId)
             .collection("watch_history")
             .orderBy("updatedAt", Query.Direction.DESCENDING)
@@ -393,55 +481,56 @@ class SanFlixRepository(
         email: String,
         selectedTheme: String,
         dataSaverEnabled: Boolean
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runFirestoreCatching(OperationType.WRITE, "users/$userId") { firestore ->
+        require(userId.isNotBlank()) { "User ID is required" }
+        val safeTheme = if (selectedTheme in ALLOWED_THEMES) selectedTheme else "CRIMSON_BLACK"
         val payload = mapOf(
-            "displayName" to displayName.take(80),
-            "email" to email.take(120),
-            "selectedTheme" to selectedTheme,
+            "displayName" to displayName.trim().take(100),
+            "email" to email.trim().take(120),
+            "selectedTheme" to safeTheme,
             "dataSaverEnabled" to dataSaverEnabled,
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        db.collection("users")
+        firestore.collection("users")
             .document(userId)
             .set(payload, SetOptions.merge())
             .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.WRITE, "users/$userId")
     }
 
-    suspend fun addToMyList(userId: String, title: CatalogTitle): Result<Unit> = runCatching {
-        val payload = mapOf(
-            "titleId" to title.id,
-            "title" to title.title,
-            "language" to title.language,
-            "qualityBadge" to title.qualityBadge,
-            "posterDrawableKey" to title.posterDrawableKey,
-            "posterUrl" to title.posterUrl,
-            "addedAt" to FieldValue.serverTimestamp()
-        )
-        db.collection("users")
-            .document(userId)
-            .collection("my_list")
-            .document(title.id)
-            .set(payload, SetOptions.merge())
-            .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.WRITE, "users/$userId/my_list/${title.id}")
-    }
+    suspend fun addToMyList(userId: String, title: CatalogTitle): Result<Unit> =
+        runFirestoreCatching(OperationType.WRITE, "users/$userId/my_list/${title.id}") { firestore ->
+            val safeTitleId = title.id.trim().take(120)
+            val safeTitle = title.title.trim().take(160)
+            require(userId.isNotBlank() && safeTitleId.isNotBlank() && safeTitle.isNotBlank()) {
+                "Invalid My List item"
+            }
+            val payload = mapOf(
+                "titleId" to safeTitleId,
+                "title" to safeTitle,
+                "language" to title.language.trim().take(40),
+                "qualityBadge" to title.qualityBadge.trim().take(32),
+                "posterDrawableKey" to title.posterDrawableKey.trim().take(80),
+                "posterUrl" to title.posterUrl.trim().take(1000),
+                "addedAt" to FieldValue.serverTimestamp()
+            )
+            firestore.collection("users")
+                .document(userId)
+                .collection("my_list")
+                .document(safeTitleId)
+                .set(payload, SetOptions.merge())
+                .await()
+        }
 
-    suspend fun removeFromMyList(userId: String, titleId: String): Result<Unit> = runCatching {
-        db.collection("users")
-            .document(userId)
-            .collection("my_list")
-            .document(titleId)
-            .delete()
-            .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.DELETE, "users/$userId/my_list/$titleId")
-    }
+    suspend fun removeFromMyList(userId: String, titleId: String): Result<Unit> =
+        runFirestoreCatching(OperationType.DELETE, "users/$userId/my_list/$titleId") { firestore ->
+            require(userId.isNotBlank() && titleId.isNotBlank()) { "Invalid My List document path" }
+            firestore.collection("users")
+                .document(userId)
+                .collection("my_list")
+                .document(titleId.trim())
+                .delete()
+                .await()
+        }
 
     suspend fun saveWatchProgress(
         userId: String,
@@ -452,30 +541,32 @@ class SanFlixRepository(
         durationMs: Long,
         posterDrawableKey: String,
         posterUrl: String
-    ): Result<Unit> = runCatching {
-        val fraction = if (durationMs > 0L) {
-            (positionMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0)
+    ): Result<Unit> = runFirestoreCatching(OperationType.WRITE, "users/$userId/watch_history/$titleId") { firestore ->
+        val safeTitleId = titleId.trim().take(120)
+        val safeTitle = title.trim().ifBlank { "Untitled" }.take(160)
+        require(userId.isNotBlank() && safeTitleId.isNotBlank()) { "Invalid watch history key" }
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(0L)
+        val fraction = if (safeDur > 0L) {
+            (safePos.toDouble() / safeDur.toDouble()).coerceIn(0.0, 1.0)
         } else 0.0
         val payload = mapOf(
-            "titleId" to titleId,
-            "title" to title,
-            "episodeLabel" to episodeLabel,
-            "positionMs" to positionMs.coerceAtLeast(0L),
-            "durationMs" to durationMs.coerceAtLeast(0L),
+            "titleId" to safeTitleId,
+            "title" to safeTitle,
+            "episodeLabel" to episodeLabel.trim().take(120),
+            "positionMs" to safePos,
+            "durationMs" to safeDur,
             "progressFraction" to fraction,
-            "posterDrawableKey" to posterDrawableKey,
-            "posterUrl" to posterUrl,
+            "posterDrawableKey" to posterDrawableKey.trim().take(80),
+            "posterUrl" to posterUrl.trim().take(1000),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        db.collection("users")
+        firestore.collection("users")
             .document(userId)
             .collection("watch_history")
-            .document(titleId)
+            .document(safeTitleId)
             .set(payload, SetOptions.merge())
             .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.WRITE, "users/$userId/watch_history/$titleId")
     }
 
     // =========================================================================
@@ -493,13 +584,13 @@ class SanFlixRepository(
         streamUrl: String,
         isFeatured: Boolean,
         isLive: Boolean
-    ): Result<String> = runCatching {
+    ): Result<String> = runFirestoreCatching(OperationType.CREATE, collection) { firestore ->
         val targetCollection = when (collection.lowercase()) {
             "web_series" -> "web_series"
             "live_tv" -> "live_tv"
             else -> "movies"
         }
-        val docRef = db.collection(targetCollection).document()
+        val docRef = firestore.collection(targetCollection).document()
         val parsedGenres = category.split(",")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -551,143 +642,151 @@ class SanFlixRepository(
 
         docRef.set(payload).await()
         docRef.id
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.CREATE, collection)
     }
 
-    suspend fun publishContentPackage(pkg: AdminContentPackage): Result<String> = runCatching {
-        val targetCollection = when (pkg.collection.lowercase()) {
-            "web_series" -> "web_series"
-            "live_tv" -> "live_tv"
-            else -> "movies"
-        }
-        val docRef = if (pkg.editDocId.isNotBlank()) {
-            db.collection(targetCollection).document(pkg.editDocId)
-        } else {
-            db.collection(targetCollection).document()
-        }
-        val mergedTags = buildList {
-            addAll(pkg.tags)
-            if (pkg.isPremium) add("Premium")
-            if (pkg.matureRestricted) add("18+ Hub")
-        }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val castList = pkg.castCrew.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        val backupUrls = listOf(pkg.server2Url, pkg.server3Url, pkg.server4Url)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        val resolvedQuality = when {
-            pkg.downloadHdr.isNotBlank() || pkg.isPremium -> "4K HDR"
-            pkg.download1080p.isNotBlank() -> "1080p HD"
-            else -> "HD"
-        }
-        val serializedEpisodes = pkg.episodes.mapIndexed { idx, ep ->
-            mapOf(
-                "number" to ep.number.coerceAtLeast(idx + 1),
-                "season" to ep.season.coerceAtLeast(1),
-                "title" to ep.title.ifBlank { "Episode ${idx + 1}" },
-                "durationLabel" to ep.durationLabel.ifBlank { "42m" },
-                "synopsis" to ep.synopsis,
-                "streamUrl" to ep.streamUrl.trim(),
-                "downloadUrl" to ep.downloadUrl.trim()
-            )
+    suspend fun publishContentPackage(pkg: AdminContentPackage): Result<String> =
+        runFirestoreCatching(OperationType.WRITE, pkg.collection) { firestore ->
+            val targetCollection = when (pkg.collection.lowercase()) {
+                "web_series" -> "web_series"
+                "live_tv" -> "live_tv"
+                else -> "movies"
+            }
+            val docRef = if (pkg.editDocId.isNotBlank()) {
+                firestore.collection(targetCollection).document(pkg.editDocId)
+            } else {
+                firestore.collection(targetCollection).document()
+            }
+            val mergedTags = buildList {
+                addAll(pkg.tags)
+                if (pkg.isPremium) add("Premium")
+                if (pkg.matureRestricted) add("18+ Hub")
+            }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val castList = pkg.castCrew.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            val backupUrls = listOf(pkg.server2Url, pkg.server3Url, pkg.server4Url)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val resolvedQuality = when {
+                pkg.downloadHdr.isNotBlank() || pkg.isPremium -> "4K HDR"
+                pkg.download1080p.isNotBlank() -> "1080p HD"
+                else -> "HD"
+            }
+            val serializedEpisodes = pkg.episodes.mapIndexed { idx, ep ->
+                mapOf(
+                    "number" to ep.number.coerceAtLeast(idx + 1),
+                    "season" to ep.season.coerceAtLeast(1),
+                    "title" to ep.title.ifBlank { "Episode ${idx + 1}" },
+                    "durationLabel" to ep.durationLabel.ifBlank { "42m" },
+                    "synopsis" to ep.synopsis,
+                    "streamUrl" to ep.streamUrl.trim(),
+                    "downloadUrl" to ep.downloadUrl.trim()
+                )
+            }
+
+            val payload: Map<String, Any> = if (targetCollection == "live_tv") {
+                mapOf(
+                    "name" to pkg.title.trim(),
+                    "title" to pkg.title.trim(),
+                    "badgeText" to pkg.title.trim().take(6).uppercase().ifBlank { "LIVE" },
+                    "quality" to resolvedQuality,
+                    "qualityBadge" to resolvedQuality,
+                    "category" to mergedTags.firstOrNull().orEmpty().ifBlank { "Entertainment" },
+                    "language" to pkg.language.trim().ifBlank { "Hindi" },
+                    "currentProgram" to pkg.synopsis.trim().ifBlank { "Live Broadcast" },
+                    "logoUrl" to pkg.posterUrl.trim(),
+                    "posterUrl" to pkg.posterUrl.trim(),
+                    "bannerUrl" to pkg.bannerUrl.trim(),
+                    "streamUrl" to pkg.server1Url.trim(),
+                    "backupStreamUrls" to backupUrls,
+                    "isFeatured" to pkg.isFeatured,
+                    "is_featured" to pkg.isFeatured,
+                    "isLive" to true,
+                    "liveNow" to true,
+                    "matureRestricted" to (pkg.matureRestricted || pkg.isMatureLive),
+                    "published" to true,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            } else {
+                mapOf(
+                    "title" to pkg.title.trim(),
+                    "tmdbId" to pkg.tmdbId.trim(),
+                    "synopsis" to pkg.synopsis.trim(),
+                    "castNames" to castList,
+                    "rating" to pkg.rating,
+                    "quality" to resolvedQuality,
+                    "qualityBadge" to resolvedQuality,
+                    "category" to mergedTags.joinToString(", "),
+                    "genres" to mergedTags,
+                    "language" to pkg.language.trim().ifBlank { "Hindi" },
+                    "releaseYear" to pkg.releaseYear,
+                    "seasonsCount" to pkg.seasonsCount,
+                    "durationLabel" to if (targetCollection == "web_series") {
+                        "${pkg.seasonsCount}S • ${maxOf(pkg.episodesCount, serializedEpisodes.size)} Eps"
+                    } else "2h 15m",
+                    "mediaFormat" to pkg.mediaFormat,
+                    "streamType" to pkg.streamType,
+                    "directStreamingMode" to pkg.directStreamingMode,
+                    "matureRestricted" to pkg.matureRestricted,
+                    "maturityRating" to if (pkg.matureRestricted) "A 18+" else "U/A 13+",
+                    "posterUrl" to pkg.posterUrl.trim(),
+                    "bannerUrl" to pkg.bannerUrl.trim(),
+                    "streamUrl" to pkg.server1Url.trim(),
+                    "backupStreamUrls" to backupUrls,
+                    "trailerYoutubeId" to pkg.trailerYoutubeId.trim(),
+                    "download480p" to pkg.download480p.trim(),
+                    "download720p" to pkg.download720p.trim(),
+                    "download1080p" to pkg.download1080p.trim(),
+                    "downloadHdr" to pkg.downloadHdr.trim(),
+                    "isFeatured" to pkg.isFeatured,
+                    "is_featured" to pkg.isFeatured,
+                    "featuredHero" to pkg.isFeatured,
+                    "isLive" to (pkg.isLive || pkg.isMatureLive),
+                    "series" to (targetCollection == "web_series"),
+                    "episodes" to serializedEpisodes,
+                    "published" to true,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            }
+
+            docRef.set(payload, SetOptions.merge()).await()
+            docRef.id
         }
 
-        val payload: Map<String, Any> = if (targetCollection == "live_tv") {
-            mapOf(
-                "name" to pkg.title.trim(),
-                "title" to pkg.title.trim(),
-                "badgeText" to pkg.title.trim().take(6).uppercase().ifBlank { "LIVE" },
-                "quality" to resolvedQuality,
-                "qualityBadge" to resolvedQuality,
-                "category" to mergedTags.firstOrNull().orEmpty().ifBlank { "Entertainment" },
-                "language" to pkg.language.trim().ifBlank { "Hindi" },
-                "currentProgram" to pkg.synopsis.trim().ifBlank { "Live Broadcast" },
-                "logoUrl" to pkg.posterUrl.trim(),
-                "posterUrl" to pkg.posterUrl.trim(),
-                "bannerUrl" to pkg.bannerUrl.trim(),
-                "streamUrl" to pkg.server1Url.trim(),
-                "backupStreamUrls" to backupUrls,
-                "isFeatured" to pkg.isFeatured,
-                "is_featured" to pkg.isFeatured,
-                "isLive" to true,
-                "liveNow" to true,
-                "matureRestricted" to (pkg.matureRestricted || pkg.isMatureLive),
-                "published" to true,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        } else {
-            mapOf(
-                "title" to pkg.title.trim(),
-                "tmdbId" to pkg.tmdbId.trim(),
-                "synopsis" to pkg.synopsis.trim(),
-                "castNames" to castList,
-                "rating" to pkg.rating,
-                "quality" to resolvedQuality,
-                "qualityBadge" to resolvedQuality,
-                "category" to mergedTags.joinToString(", "),
-                "genres" to mergedTags,
-                "language" to pkg.language.trim().ifBlank { "Hindi" },
-                "releaseYear" to pkg.releaseYear,
-                "seasonsCount" to pkg.seasonsCount,
-                "durationLabel" to if (targetCollection == "web_series") {
-                    "${pkg.seasonsCount}S • ${maxOf(pkg.episodesCount, serializedEpisodes.size)} Eps"
-                } else "2h 15m",
-                "mediaFormat" to pkg.mediaFormat,
-                "streamType" to pkg.streamType,
-                "directStreamingMode" to pkg.directStreamingMode,
-                "matureRestricted" to pkg.matureRestricted,
-                "maturityRating" to if (pkg.matureRestricted) "A 18+" else "U/A 13+",
-                "posterUrl" to pkg.posterUrl.trim(),
-                "bannerUrl" to pkg.bannerUrl.trim(),
-                "streamUrl" to pkg.server1Url.trim(),
-                "backupStreamUrls" to backupUrls,
-                "trailerYoutubeId" to pkg.trailerYoutubeId.trim(),
-                "download480p" to pkg.download480p.trim(),
-                "download720p" to pkg.download720p.trim(),
-                "download1080p" to pkg.download1080p.trim(),
-                "downloadHdr" to pkg.downloadHdr.trim(),
-                "isFeatured" to pkg.isFeatured,
-                "is_featured" to pkg.isFeatured,
-                "featuredHero" to pkg.isFeatured,
-                "isLive" to (pkg.isLive || pkg.isMatureLive),
-                "series" to (targetCollection == "web_series"),
-                "episodes" to serializedEpisodes,
-                "published" to true,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        }
-
-        docRef.set(payload, SetOptions.merge()).await()
-        docRef.id
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.WRITE, pkg.collection)
-    }
-
-    suspend fun bulkImportLiveChannels(channels: List<LiveChannel>): Result<Int> = runCatching {
+    suspend fun bulkImportLiveChannels(
+        channels: List<LiveChannel>,
+        deleteLegacyIds: Set<String> = emptySet()
+    ): Result<Int> = runFirestoreCatching(OperationType.WRITE, "live_tv") { firestore ->
         val validChannels = channels.filter {
             it.name.isNotBlank() &&
-                it.streamUrl.trim().startsWith("https://") &&
-                !it.streamUrl.contains("example.com", ignoreCase = true) &&
-                it.logoUrl.trim().startsWith("https://")
+                !it.streamUrl.contains("example.com", ignoreCase = true)
         }
-        if (validChannels.isEmpty()) return@runCatching 0
+        if (validChannels.isEmpty() && deleteLegacyIds.isEmpty()) return@runFirestoreCatching 0
+
+        if (deleteLegacyIds.isNotEmpty()) {
+            deleteLegacyIds.chunked(400).forEach { chunk ->
+                val delBatch = firestore.batch()
+                chunk.forEach { legacyId ->
+                    delBatch.delete(firestore.collection("live_tv").document(legacyId))
+                }
+                delBatch.commit().await()
+            }
+        }
 
         var importedCount = 0
         validChannels.chunked(400).forEach { chunk ->
-            val batch = db.batch()
+            val batch = firestore.batch()
             chunk.forEach { ch ->
                 val docId = ch.id.ifBlank {
                     "live_${ch.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}"
                 }.take(80)
-                val docRef = db.collection("live_tv").document(docId)
+                val docRef = firestore.collection("live_tv").document(docId)
                 val payload = mapOf(
                     "channel_name" to ch.name.trim(),
                     "name" to ch.name.trim(),
                     "title" to ch.name.trim(),
                     "badgeText" to ch.badgeText.ifBlank { ch.name.take(6).uppercase() },
-                    "category" to ch.category.ifBlank { "News" },
-                    "region" to ch.region.ifBlank { "Global" },
-                    "language" to ch.language.ifBlank { "English" },
+                    "category" to ch.category.ifBlank { "Music" },
+                    "region" to ch.region.ifBlank { "India" },
+                    "language" to ch.language.ifBlank { "Hindi" },
                     "currentProgram" to ch.currentProgram.ifBlank { "${ch.name} Live" },
                     "logoUrl" to ch.logoUrl.trim(),
                     "logo_url" to ch.logoUrl.trim(),
@@ -710,15 +809,13 @@ class SanFlixRepository(
             batch.commit().await()
         }
         importedCount
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.WRITE, "live_tv")
     }
 
     suspend fun toggleContentFeatured(
         collection: String,
         docId: String,
         isFeatured: Boolean
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runFirestoreCatching(OperationType.UPDATE, "$collection/$docId") { firestore ->
         val targetCollection = when (collection.lowercase()) {
             "web_series" -> "web_series"
             "live_tv" -> "live_tv"
@@ -729,31 +826,25 @@ class SanFlixRepository(
             "is_featured" to isFeatured,
             "featuredHero" to isFeatured
         )
-        db.collection(targetCollection)
+        firestore.collection(targetCollection)
             .document(docId)
             .set(payload, SetOptions.merge())
             .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.UPDATE, "$collection/$docId")
     }
 
     suspend fun deleteContentItem(
         collection: String,
         docId: String
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runFirestoreCatching(OperationType.DELETE, "$collection/$docId") { firestore ->
         val targetCollection = when (collection.lowercase()) {
             "web_series" -> "web_series"
             "live_tv" -> "live_tv"
             else -> "movies"
         }
-        db.collection(targetCollection)
+        firestore.collection(targetCollection)
             .document(docId)
             .delete()
             .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.DELETE, "$collection/$docId")
     }
 
     suspend fun saveAdminAdsConfig(
@@ -761,7 +852,7 @@ class SanFlixRepository(
         unityGameId: String,
         rewardedPlacementId: String,
         interstitialPlacementId: String
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runFirestoreCatching(OperationType.WRITE, "admin_config/ads") { firestore ->
         val payload = mapOf(
             "enable_real_ads" to enableRealAds,
             "enableRealAds" to enableRealAds,
@@ -773,13 +864,10 @@ class SanFlixRepository(
             "interstitialPlacementId" to interstitialPlacementId.trim(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        db.collection("admin_config")
+        firestore.collection("admin_config")
             .document("ads")
             .set(payload, SetOptions.merge())
             .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.WRITE, "admin_config/ads")
     }
 
     suspend fun publishAdminNotification(
@@ -788,7 +876,7 @@ class SanFlixRepository(
         posterUrl: String,
         targetContentId: String,
         type: String
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runFirestoreCatching(OperationType.CREATE, "notifications") { firestore ->
         val cleanType = type.trim().uppercase().ifBlank { "CONTENT" }
         val payload = mapOf(
             "title" to title.trim(),
@@ -801,20 +889,17 @@ class SanFlixRepository(
             "topic" to "sanflix_all_users",
             "createdAt" to FieldValue.serverTimestamp()
         )
-        db.collection("notifications")
+        firestore.collection("notifications")
             .document()
             .set(payload)
             .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.CREATE, "notifications")
     }
 
     suspend fun publishOtaRelease(
         latestVersion: String,
         apkUrl: String,
         releaseNotes: String
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runFirestoreCatching(OperationType.WRITE, "admin_config/app_update") { firestore ->
         val cleanVersion = latestVersion.trim().removePrefix("v").removePrefix("V")
         val cleanUrl = apkUrl.trim()
         val cleanNotes = releaseNotes.trim()
@@ -825,19 +910,16 @@ class SanFlixRepository(
             "release_notes" to cleanNotes,
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        db.collection("admin_config")
+        firestore.collection("admin_config")
             .document("app_update")
             .set(payload, SetOptions.merge())
             .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.WRITE, "admin_config/app_update")
     }
 
     suspend fun saveWhatsAppSupportConfig(
         whatsappNumber: String,
         whatsappMessage: String
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = runFirestoreCatching(OperationType.WRITE, "admin_config/support") { firestore ->
         val digitsOnly = whatsappNumber.filter { it.isDigit() }
         val cleanMsg = whatsappMessage.trim().ifBlank { "Hello SanFlix-Pro Support, I need help." }
         val payload = mapOf(
@@ -845,13 +927,10 @@ class SanFlixRepository(
             "whatsapp_message" to cleanMsg,
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        db.collection("admin_config")
+        firestore.collection("admin_config")
             .document("support")
             .set(payload, SetOptions.merge())
             .await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.WRITE, "admin_config/support")
     }
 
     private fun parseCatalogTitle(
@@ -1096,17 +1175,21 @@ class SanFlixRepository(
         )
     }
 
-    suspend fun deleteUserAccountData(uid: String): Result<Unit> = runCatching {
-        val userDoc = db.collection("users").document(uid)
-        val myListDocs = userDoc.collection("my_list").get().await().documents
-        val historyDocs = userDoc.collection("watch_history").get().await().documents
-        val batch = db.batch()
-        myListDocs.forEach { batch.delete(it.reference) }
-        historyDocs.forEach { batch.delete(it.reference) }
-        batch.delete(userDoc)
-        batch.commit().await()
-        Unit
-    }.onFailure { err ->
-        handleFirestoreError(err, OperationType.DELETE, "users/$uid")
-    }
+    suspend fun deleteUserAccountData(uid: String): Result<Unit> =
+        runFirestoreCatching(OperationType.DELETE, "users/$uid") { firestore ->
+            require(uid.isNotBlank()) { "User ID is required" }
+            val userDoc = firestore.collection("users").document(uid)
+            val myListDocs = userDoc.collection("my_list").get().await().documents
+            val historyDocs = userDoc.collection("watch_history").get().await().documents
+            val allRefs = buildList {
+                myListDocs.forEach { add(it.reference) }
+                historyDocs.forEach { add(it.reference) }
+                add(userDoc)
+            }
+            allRefs.chunked(400).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { ref -> batch.delete(ref) }
+                batch.commit().await()
+            }
+        }
 }
