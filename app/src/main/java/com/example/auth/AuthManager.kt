@@ -10,7 +10,6 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -30,6 +29,19 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "SanFlixAuth"
 
+private fun resolveDefaultWebClientId(context: Context): String? {
+    val resId = context.resources.getIdentifier(
+        "default_web_client_id",
+        "string",
+        context.packageName
+    )
+    if (resId == 0) return null
+    return runCatching { context.getString(resId) }
+        .getOrNull()
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+}
+
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
         trySend(auth.currentUser)
@@ -48,7 +60,7 @@ suspend fun attemptAutoSignIn(
     activity: Activity,
     credentialManager: CredentialManager
 ): FirebaseUser? {
-    val webClientId = activity.getString(R.string.default_web_client_id)
+    val webClientId = resolveDefaultWebClientId(activity) ?: return null
     val googleIdOption = GetGoogleIdOption.Builder()
         .setServerClientId(webClientId)
         .setFilterByAuthorizedAccounts(true)
@@ -85,7 +97,10 @@ suspend fun onGoogleSignInClicked(
     activity: Activity,
     credentialManager: CredentialManager
 ): Result<FirebaseUser> = runCatching {
-    val webClientId = activity.getString(R.string.default_web_client_id)
+    val webClientId = resolveDefaultWebClientId(activity)
+        ?: throw IllegalStateException(
+            "Google Sign-In is not configured in this build (default_web_client_id missing)."
+        )
     val signInOption = GetSignInWithGoogleOption.Builder(webClientId)
         .build()
 
