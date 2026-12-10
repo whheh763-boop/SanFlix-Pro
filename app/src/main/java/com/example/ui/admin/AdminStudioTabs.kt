@@ -54,8 +54,7 @@ import com.example.ui.theme.PlusJakartaFontFamily
 // =====================================================================
 @Composable
 internal fun AdminUsersTab(
-    users: List<UserProfile>,
-    isAdminAuthenticated: Boolean
+    users: List<UserProfile>
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         AdminSectionCard {
@@ -99,12 +98,7 @@ internal fun AdminUsersTab(
             }
         }
 
-        if (!isAdminAuthenticated) {
-            AdminEmptyPlaceholder(
-                title = "Admin Google Sign-In Required",
-                subtitle = "Sign in with your Admin Google account above to read live registered user accounts."
-            )
-        } else if (users.isEmpty()) {
+        if (users.isEmpty()) {
             AdminEmptyPlaceholder(
                 title = "No Synced Accounts Yet",
                 subtitle = "Users who sign in via Google inside the Profile tab will appear here in real time."

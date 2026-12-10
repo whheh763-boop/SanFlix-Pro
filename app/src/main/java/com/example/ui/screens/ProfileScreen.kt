@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Share
@@ -115,11 +116,14 @@ fun ProfileScreen(
     onConsumeUpdateSheetTrigger: () -> Unit = {},
     onToggleLiteMode: (Boolean) -> Unit,
     onToggleKidsMode: (Boolean) -> Unit,
+    onSaveKidsPin: (String) -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
     onActivateAiPass: () -> Unit,
     onClearCache: () -> Unit,
     onOpenMyList: () -> Unit,
     onOpenLiveTv: () -> Unit = {},
     onSignInWithGoogle: () -> Unit,
+    onSignInWithGoogleWeb: () -> Unit = {},
     onSignOut: () -> Unit,
     onDeleteAccountData: ((Boolean, String) -> Unit) -> Unit = { cb -> cb(false, "Sign in first") },
     onUnlockAdminStudio: () -> Unit
@@ -130,9 +134,10 @@ fun ProfileScreen(
 
     val isLiteMode = localPrefs.dataSaverEnabled
     val isKidsMode = localPrefs.kidsModeEnabled
+    val savedKidsPin = localPrefs.kidsModePin
 
     var showLiteSheet by remember { mutableStateOf(false) }
-    var showKidsPinSheet by remember { mutableStateOf(false) }
+    var kidsPinSheetMode by remember { mutableStateOf<KidsPinMode?>(null) }
     var showUpdateSheet by remember { mutableStateOf(false) }
     var showSecretPinSheet by remember { mutableStateOf(false) }
     var showPrivacyNoticeDialog by remember { mutableStateOf(false) }
@@ -617,25 +622,46 @@ fun ProfileScreen(
                                             )
                                         }
                                     } else {
-                                        Surface(
-                                            onClick = onSignInWithGoogle,
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = Color.White,
-                                            shadowElevation = 6.dp,
-                                            modifier = Modifier.testTag("profile_google_sign_in_button")
+                                        Column(
+                                            horizontalAlignment = Alignment.End,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            Surface(
+                                                onClick = onSignInWithGoogle,
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = Color.White,
+                                                shadowElevation = 6.dp,
+                                                modifier = Modifier.testTag("profile_google_sign_in_button")
                                             ) {
-                                                GoogleGLogo(modifier = Modifier.size(16.dp))
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    GoogleGLogo(modifier = Modifier.size(16.dp))
+                                                    Text(
+                                                        text = "Google Sign-In",
+                                                        fontFamily = PlusJakartaFontFamily,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 12.sp,
+                                                        color = Color.Black
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                onClick = onSignInWithGoogleWeb,
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color.White.copy(alpha = 0.08f),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                                                modifier = Modifier.testTag("profile_google_web_sign_in_button")
+                                            ) {
                                                 Text(
-                                                    text = "Google Sign-In",
+                                                    text = "Gmail Web Login / Create",
                                                     fontFamily = PlusJakartaFontFamily,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 12.sp,
-                                                    color = Color.Black
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontSize = 10.5.sp,
+                                                    color = ProfilePalette.Neutral300,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                                 )
                                             }
                                         }
@@ -784,7 +810,7 @@ fun ProfileScreen(
 
                             HorizontalDivider(color = Color.White.copy(alpha = 0.06f), thickness = 1.dp)
 
-                            // Safe Kids Mode Row (PIN 1234 to turn OFF)
+                            // Safe Kids Mode Row (User-defined 4-digit passcode)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -847,12 +873,31 @@ fun ProfileScreen(
                                             }
                                         }
                                         Text(
-                                            text = "Filters to family-friendly & kids titles. Requires 4-digit PIN to turn OFF.",
+                                            text = if (savedKidsPin.isBlank()) {
+                                                "Filters to family-friendly & kids titles. Set your own 4-digit passcode on first use."
+                                            } else {
+                                                "Filters to family-friendly & kids titles. Protected by your personal 4-digit passcode."
+                                            },
                                             fontFamily = PlusJakartaFontFamily,
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp,
                                             color = ProfilePalette.Neutral400
                                         )
+                                        if (savedKidsPin.isNotBlank()) {
+                                            Text(
+                                                text = "Change Kids Passcode →",
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.5.sp,
+                                                color = ProfilePalette.EmeraldBright,
+                                                modifier = Modifier
+                                                    .padding(top = 4.dp)
+                                                    .testTag("profile_change_kids_pin_button")
+                                                    .clickable {
+                                                        kidsPinSheetMode = KidsPinMode.CHANGE_PASSCODE
+                                                    }
+                                            )
+                                        }
                                     }
                                 }
 
@@ -860,15 +905,93 @@ fun ProfileScreen(
                                     checked = isKidsMode,
                                     onCheckedChange = { wantEnable ->
                                         if (wantEnable) {
-                                            onToggleKidsMode(true)
-                                            showToast("Safe Kids Mode ON • Family Filter Active")
+                                            if (savedKidsPin.isBlank()) {
+                                                kidsPinSheetMode = KidsPinMode.CREATE_PASSCODE
+                                            } else {
+                                                onToggleKidsMode(true)
+                                                showToast("Safe Kids Mode ON • Family Filter Active")
+                                            }
                                         } else {
-                                            showKidsPinSheet = true
+                                            if (savedKidsPin.isBlank()) {
+                                                onToggleKidsMode(false)
+                                                showToast("Safe Kids Mode Turned OFF")
+                                            } else {
+                                                kidsPinSheetMode = KidsPinMode.VERIFY_TO_DISABLE
+                                            }
                                         }
                                     },
                                     isEmerald = true,
                                     liteMode = isLiteMode,
                                     testTag = "profile_kids_mode_toggle"
+                                )
+                            }
+
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), thickness = 1.dp)
+
+                            // Notification Preferences Row (Movies, Web Series & Episodes, Live TV, App Updates)
+                            val activeNotifCategories = listOf(
+                                localPrefs.notifyNewMovies,
+                                localPrefs.notifySeriesAndEpisodes,
+                                localPrefs.notifyLiveTvUpdates,
+                                localPrefs.notifyAppUpdates
+                            ).count { it }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_notification_prefs_row")
+                                    .clickable { onOpenNotificationSettings() }
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(ProfilePalette.Crimson.copy(alpha = 0.15f))
+                                        .border(
+                                            1.dp,
+                                            ProfilePalette.Crimson.copy(alpha = 0.30f),
+                                            RoundedCornerShape(16.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.NotificationsActive,
+                                        contentDescription = null,
+                                        tint = ProfilePalette.CrimsonBright,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "Notification Preferences",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = if (localPrefs.pushNotificationsEnabled) {
+                                            "$activeNotifCategories/4 categories active • Movies, Series, Live TV & Updates"
+                                        } else {
+                                            "Push notifications paused • Tap to enable"
+                                        },
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 12.sp,
+                                        color = ProfilePalette.Neutral400
+                                    )
+                                }
+
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                    contentDescription = "Open notification preferences",
+                                    tint = ProfilePalette.Neutral500,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -1357,18 +1480,29 @@ fun ProfileScreen(
         LiteModeActivatedSheet(onDismiss = { showLiteSheet = false })
     }
 
-    // SHEET 2: SAFE KIDS MODE PARENTAL PIN (1234)
-    if (showKidsPinSheet) {
+    // SHEET 2: SAFE KIDS MODE USER-DEFINED PASSCODE SETUP / VERIFY / CHANGE
+    val activeKidsPinMode = kidsPinSheetMode
+    if (activeKidsPinMode != null) {
         ParentalPinBottomSheet(
+            mode = activeKidsPinMode,
+            savedPin = savedKidsPin,
+            onPinCreated = { newPin ->
+                onSaveKidsPin(newPin)
+                kidsPinSheetMode = null
+                if (activeKidsPinMode == KidsPinMode.CREATE_PASSCODE) {
+                    onToggleKidsMode(true)
+                    showToast("Passcode saved • Safe Kids Mode ON")
+                } else {
+                    showToast("Kids Mode passcode updated")
+                }
+            },
             onPinVerified = {
-                showKidsPinSheet = false
+                kidsPinSheetMode = null
                 onToggleKidsMode(false)
                 showToast("Safe Kids Mode Turned OFF")
             },
-            onIncorrectPin = {
-                showToast("Incorrect PIN")
-            },
-            onDismiss = { showKidsPinSheet = false }
+            onFeedback = { msg -> showToast(msg) },
+            onDismiss = { kidsPinSheetMode = null }
         )
     }
 

@@ -66,6 +66,9 @@ jobs:
           set -euo pipefail
           if [ -f "./debug.keystore" ]; then
             echo "Debug keystore already exists at ./debug.keystore; skipping generation."
+          elif [ -f "./debug.keystore.base64" ]; then
+            echo "Restoring project debug keystore from ./debug.keystore.base64 for Firebase SHA-1 compatibility."
+            base64 -d "./debug.keystore.base64" > "./debug.keystore"
           else
             if [ -z "${JAVA_HOME:-}" ] || [ ! -x "${JAVA_HOME}/bin/keytool" ]; then
               echo "Error: keytool was not found in the configured Java 17 installation (${JAVA_HOME:-unset})."

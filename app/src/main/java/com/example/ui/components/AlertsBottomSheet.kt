@@ -76,7 +76,16 @@ import com.example.ui.theme.PlusJakartaFontFamily
 fun HomeAlertsBottomSheet(
     notifications: List<AdminNotificationItem>,
     pushEnabled: Boolean,
+    notifyNewMovies: Boolean = true,
+    notifySeriesAndEpisodes: Boolean = true,
+    notifyLiveTvUpdates: Boolean = true,
+    notifyAppUpdates: Boolean = true,
     onTogglePush: (Boolean) -> Unit,
+    onToggleNewMovies: (Boolean) -> Unit = {},
+    onToggleSeriesAndEpisodes: (Boolean) -> Unit = {},
+    onToggleLiveTvUpdates: (Boolean) -> Unit = {},
+    onToggleAppUpdates: (Boolean) -> Unit = {},
+    onSendTestNotification: () -> Unit = {},
     onNotificationClicked: (AdminNotificationItem) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -86,6 +95,8 @@ fun HomeAlertsBottomSheet(
         mutableStateOf(NotificationTopicManager.hasNotificationPermission(context))
     }
     var permissionDeniedOnce by remember { mutableStateOf(false) }
+    var pendingTestAfterGrant by remember { mutableStateOf(false) }
+    var showCategoryPrefs by remember { mutableStateOf(true) }
     val effectivePush = pushEnabled && hasPermission
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -94,6 +105,12 @@ fun HomeAlertsBottomSheet(
         hasPermission = granted || NotificationTopicManager.hasNotificationPermission(context)
         if (!granted) permissionDeniedOnce = true
         onTogglePush(granted)
+        if (granted && pendingTestAfterGrant) {
+            pendingTestAfterGrant = false
+            onSendTestNotification()
+        } else {
+            pendingTestAfterGrant = false
+        }
     }
 
     ModalBottomSheet(
@@ -229,6 +246,140 @@ fun HomeAlertsBottomSheet(
                                 color = Color.White
                             )
                         }
+                    }
+                }
+            }
+
+            // 4 Granular Category Notification Preferences
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White.copy(alpha = 0.04f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showCategoryPrefs = !showCategoryPrefs },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "NOTIFICATION PREFERENCES",
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            letterSpacing = 0.8.sp,
+                            color = Color(0xFFD4D4D8)
+                        )
+                        Text(
+                            text = if (showCategoryPrefs) "Hide" else "Customize",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            color = Color(0xFFFF3B47)
+                        )
+                    }
+
+                    if (showCategoryPrefs) {
+                        NotificationPreferenceToggleRow(
+                            title = "New Movies",
+                            subtitle = "Alerts when new movies are published",
+                            checked = effectivePush && notifyNewMovies,
+                            enabled = effectivePush,
+                            testTag = "pref_notify_new_movies",
+                            onCheckedChange = onToggleNewMovies
+                        )
+                        NotificationPreferenceToggleRow(
+                            title = "Web Series & Episodes",
+                            subtitle = "New series, seasons & episode releases",
+                            checked = effectivePush && notifySeriesAndEpisodes,
+                            enabled = effectivePush,
+                            testTag = "pref_notify_series_episodes",
+                            onCheckedChange = onToggleSeriesAndEpisodes
+                        )
+                        NotificationPreferenceToggleRow(
+                            title = "Live TV Updates",
+                            subtitle = "New Live TV channels added to SanFlix Pro",
+                            checked = effectivePush && notifyLiveTvUpdates,
+                            enabled = effectivePush,
+                            testTag = "pref_notify_live_tv",
+                            onCheckedChange = onToggleLiveTvUpdates
+                        )
+                        NotificationPreferenceToggleRow(
+                            title = "Important App Updates",
+                            subtitle = "New versions, fixes & playback upgrades",
+                            checked = effectivePush && notifyAppUpdates,
+                            enabled = effectivePush,
+                            testTag = "pref_notify_app_updates",
+                            onCheckedChange = onToggleAppUpdates
+                        )
+                    }
+                }
+            }
+
+            // One-tap native Android notification preview bar
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White.copy(alpha = 0.045f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Native Android Notification Preview",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Expandable shade alert with WATCH NOW & LATER actions",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = Color(0xFFA3A3A3)
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !NotificationTopicManager.hasNotificationPermission(context)
+                            ) {
+                                pendingTestAfterGrant = true
+                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                if (!pushEnabled) onTogglePush(true)
+                                onSendTestNotification()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("alerts_sheet_test_notification_button")
+                    ) {
+                        Text(
+                            text = "Test Alert",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            color = Color.White
+                        )
                     }
                 }
             }
@@ -512,6 +663,57 @@ private fun PermissionBenefitRow(
             fontFamily = PlusJakartaFontFamily,
             fontSize = 12.sp,
             color = Color(0xFFE4E4E7)
+        )
+    }
+}
+
+@Composable
+private fun NotificationPreferenceToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = title,
+                fontFamily = PlusJakartaFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.5.sp,
+                color = if (enabled) Color.White else Color(0xFF737373)
+            )
+            Text(
+                text = subtitle,
+                fontFamily = PlusJakartaFontFamily,
+                fontSize = 10.5.sp,
+                color = Color(0xFF8E8E98)
+            )
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Color(0xFFE50914),
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = Color(0xFF26262E)
+            ),
+            modifier = Modifier.testTag(testTag)
         )
     }
 }

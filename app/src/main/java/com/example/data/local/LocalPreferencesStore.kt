@@ -25,12 +25,19 @@ data class LocalAppPreferences(
     val dataSaverEnabled: Boolean = false,
     val kidsModeEnabled: Boolean = false,
     val pushNotificationsEnabled: Boolean = true,
+    val notifyNewMovies: Boolean = true,
+    val notifySeriesAndEpisodes: Boolean = true,
+    val notifyLiveTvUpdates: Boolean = true,
+    val notifyAppUpdates: Boolean = true,
     val hasPromptedNotificationPermission: Boolean = false,
     val lastSeenNotificationAt: Long = 0L,
     val lastDailyInterstitialAt: Long = 0L,
     val sessionUnlocked: Boolean = false,
     val lastAppBackgroundAt: Long = 0L,
     val adultHubPin: String = "",
+    val kidsModePin: String = "",
+    val lastNotifiedAlertId: String = "",
+    val notifiedEventKeys: List<String> = emptyList(),
     val recentSearches: List<String> = emptyList(),
     val recentInterestTags: List<String> = emptyList(),
     val tmdbApiKeyOverride: String = ""
@@ -46,12 +53,19 @@ class LocalPreferencesStore(private val context: Context) {
         val DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
         val KIDS_MODE_ENABLED = booleanPreferencesKey("kids_mode_enabled")
         val PUSH_NOTIFICATIONS_ENABLED = booleanPreferencesKey("push_notifications_enabled")
+        val NOTIFY_NEW_MOVIES = booleanPreferencesKey("notify_new_movies")
+        val NOTIFY_SERIES_EPISODES = booleanPreferencesKey("notify_series_episodes")
+        val NOTIFY_LIVE_TV_UPDATES = booleanPreferencesKey("notify_live_tv_updates")
+        val NOTIFY_APP_UPDATES = booleanPreferencesKey("notify_app_updates")
         val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
         val LAST_SEEN_NOTIFICATION_AT = longPreferencesKey("last_seen_notification_at")
         val LAST_DAILY_INTERSTITIAL_AT = longPreferencesKey("last_daily_interstitial_at")
         val SESSION_UNLOCKED = booleanPreferencesKey("session_unlocked")
         val LAST_APP_BACKGROUND_AT = longPreferencesKey("last_app_background_at")
         val ADULT_HUB_PIN = stringPreferencesKey("adult_hub_pin")
+        val KIDS_MODE_PIN = stringPreferencesKey("kids_mode_pin")
+        val LAST_NOTIFIED_ALERT_ID = stringPreferencesKey("last_notified_alert_id")
+        val NOTIFIED_EVENT_KEYS_JSON = stringPreferencesKey("notified_event_keys_json")
         val RECENT_SEARCHES_JSON = stringPreferencesKey("recent_searches_json")
         val RECENT_INTEREST_TAGS_JSON = stringPreferencesKey("recent_interest_tags_json")
         val TMDB_API_KEY_OVERRIDE = stringPreferencesKey("tmdb_api_key_override")
@@ -66,12 +80,19 @@ class LocalPreferencesStore(private val context: Context) {
             dataSaverEnabled = prefs[Keys.DATA_SAVER_ENABLED] ?: false,
             kidsModeEnabled = prefs[Keys.KIDS_MODE_ENABLED] ?: false,
             pushNotificationsEnabled = prefs[Keys.PUSH_NOTIFICATIONS_ENABLED] ?: true,
+            notifyNewMovies = prefs[Keys.NOTIFY_NEW_MOVIES] ?: true,
+            notifySeriesAndEpisodes = prefs[Keys.NOTIFY_SERIES_EPISODES] ?: true,
+            notifyLiveTvUpdates = prefs[Keys.NOTIFY_LIVE_TV_UPDATES] ?: true,
+            notifyAppUpdates = prefs[Keys.NOTIFY_APP_UPDATES] ?: true,
             hasPromptedNotificationPermission = prefs[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
             lastSeenNotificationAt = prefs[Keys.LAST_SEEN_NOTIFICATION_AT] ?: 0L,
             lastDailyInterstitialAt = prefs[Keys.LAST_DAILY_INTERSTITIAL_AT] ?: 0L,
             sessionUnlocked = prefs[Keys.SESSION_UNLOCKED] ?: false,
             lastAppBackgroundAt = prefs[Keys.LAST_APP_BACKGROUND_AT] ?: 0L,
             adultHubPin = prefs[Keys.ADULT_HUB_PIN] ?: "",
+            kidsModePin = prefs[Keys.KIDS_MODE_PIN] ?: "",
+            lastNotifiedAlertId = prefs[Keys.LAST_NOTIFIED_ALERT_ID] ?: "",
+            notifiedEventKeys = decodeStringList(prefs[Keys.NOTIFIED_EVENT_KEYS_JSON]),
             recentSearches = decodeStringList(prefs[Keys.RECENT_SEARCHES_JSON]),
             recentInterestTags = decodeStringList(prefs[Keys.RECENT_INTEREST_TAGS_JSON]),
             tmdbApiKeyOverride = prefs[Keys.TMDB_API_KEY_OVERRIDE] ?: ""
@@ -161,6 +182,64 @@ class LocalPreferencesStore(private val context: Context) {
         context.sanFlixDataStore.edit { prefs ->
             prefs[Keys.ADULT_HUB_PIN] = pin.filter { it.isDigit() }.take(4)
         }
+    }
+
+    suspend fun setKidsModePin(pin: String) {
+        context.sanFlixDataStore.edit { prefs ->
+            prefs[Keys.KIDS_MODE_PIN] = pin.filter { it.isDigit() }.take(4)
+        }
+    }
+
+    suspend fun setNotifyNewMovies(enabled: Boolean) {
+        context.sanFlixDataStore.edit { prefs ->
+            prefs[Keys.NOTIFY_NEW_MOVIES] = enabled
+        }
+    }
+
+    suspend fun setNotifySeriesAndEpisodes(enabled: Boolean) {
+        context.sanFlixDataStore.edit { prefs ->
+            prefs[Keys.NOTIFY_SERIES_EPISODES] = enabled
+        }
+    }
+
+    suspend fun setNotifyLiveTvUpdates(enabled: Boolean) {
+        context.sanFlixDataStore.edit { prefs ->
+            prefs[Keys.NOTIFY_LIVE_TV_UPDATES] = enabled
+        }
+    }
+
+    suspend fun setNotifyAppUpdates(enabled: Boolean) {
+        context.sanFlixDataStore.edit { prefs ->
+            prefs[Keys.NOTIFY_APP_UPDATES] = enabled
+        }
+    }
+
+    suspend fun setLastNotifiedAlertId(alertId: String) {
+        val clean = alertId.trim()
+        if (clean.isEmpty()) return
+        context.sanFlixDataStore.edit { prefs ->
+            prefs[Keys.LAST_NOTIFIED_ALERT_ID] = clean
+        }
+    }
+
+    /**
+     * Atomically records an eventKey to prevent duplicate local/FCM notification delivery.
+     * Returns true if this eventKey is brand new, or false if already delivered on this device.
+     */
+    suspend fun tryClaimNotifiedEventKey(eventKey: String): Boolean {
+        val clean = eventKey.trim()
+        if (clean.isEmpty()) return true
+        var claimed = false
+        context.sanFlixDataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.NOTIFIED_EVENT_KEYS_JSON])
+            if (clean !in current) {
+                claimed = true
+                val updated = (listOf(clean) + current).take(120)
+                prefs[Keys.NOTIFIED_EVENT_KEYS_JSON] = encodeStringList(updated)
+                prefs[Keys.LAST_NOTIFIED_ALERT_ID] = clean
+            }
+        }
+        return claimed
     }
 
     suspend fun addRecentSearch(query: String) {

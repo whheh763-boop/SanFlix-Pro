@@ -75,13 +75,17 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ads.UnityRewardedAdManager
+import com.example.auth.attemptAutoSignIn
 import com.example.auth.findActivity
 import com.example.auth.onGoogleSignInClicked
+import com.example.auth.signInWithGoogleWebOAuth
 import com.example.auth.signOutUser
 import com.example.data.firebase.SanFlixRepository
+import com.example.data.local.LocalAdminCmsStore
 import com.example.data.local.LocalPreferencesStore
 import com.example.data.model.CatalogTitle
 import com.example.data.model.PlaybackRequest
+import com.example.notifications.ContentPublishNotificationEngine
 import com.example.notifications.NotificationTopicManager
 import com.example.notifications.SanFlixNotificationConstants
 import com.example.ui.admin.AdminStudioScreen
@@ -89,6 +93,8 @@ import com.example.ui.components.HomeAlertsBottomSheet
 import com.example.ui.components.OneTimeSessionUnlockModal
 import com.example.ui.components.SanFlixNotificationPermissionDialog
 import com.example.ui.components.SessionUnlockedToastBanner
+import com.example.ui.player.InAppMiniPlayerOverlay
+import com.example.ui.player.SanFlixPlaybackController
 import com.example.ui.player.VideoPlayerScreen
 import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.HomeScreen
@@ -111,7 +117,9 @@ import kotlinx.coroutines.launch
 
 data class PendingDeepLink(
     val type: String,
-    val targetId: String
+    val targetId: String,
+    val seasonNumber: Int = 0,
+    val episodeNumber: Int = 0
 )
 
 private enum class SanFlixTab(
@@ -144,6 +152,7 @@ class MainActivity : ComponentActivity() {
     private var pendingDeepLinkState by mutableStateOf<PendingDeepLink?>(null)
     private var appResumeTick by mutableIntStateOf(0)
     private var localPrefsStore: LocalPreferencesStore? = null
+    internal var onAppBackgroundedCallback: ((isSystemPip: Boolean) -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -153,6 +162,7 @@ class MainActivity : ComponentActivity() {
 
         val localPrefs = LocalPreferencesStore(applicationContext)
         localPrefsStore = localPrefs
+        val localAdminCms = LocalAdminCmsStore(applicationContext)
         val firebaseReady = FirebaseApp.getApps(applicationContext).isNotEmpty() ||
             runCatching { FirebaseApp.initializeApp(applicationContext) != null }.getOrDefault(false)
         val databaseId = getString(R.string.firestore_database_id)
@@ -167,6 +177,7 @@ class MainActivity : ComponentActivity() {
             SanFlixRootApp(
                 repository = repository,
                 localPrefs = localPrefs,
+                localAdminCms = localAdminCms,
                 isInPipMode = isInPipModeState,
                 appResumeTick = appResumeTick,
                 pendingDeepLink = pendingDeepLinkState,
@@ -182,6 +193,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (!isChangingConfigurations) {
+            onAppBackgroundedCallback?.invoke(isInPipModeState)
+        }
         if (!isChangingConfigurations && !isInPipModeState) {
             val now = System.currentTimeMillis()
             lifecycleScope.launch {
@@ -200,7 +214,14 @@ class MainActivity : ComponentActivity() {
         val type = intent?.getStringExtra(SanFlixNotificationConstants.EXTRA_DEEP_LINK_TYPE)
             ?: return
         val targetId = intent.getStringExtra(SanFlixNotificationConstants.EXTRA_DEEP_LINK_ID).orEmpty()
-        pendingDeepLinkState = PendingDeepLink(type = type.lowercase(), targetId = targetId)
+        val seasonNum = intent.getIntExtra(SanFlixNotificationConstants.EXTRA_DEEP_LINK_SEASON, 0)
+        val episodeNum = intent.getIntExtra(SanFlixNotificationConstants.EXTRA_DEEP_LINK_EPISODE, 0)
+        pendingDeepLinkState = PendingDeepLink(
+            type = type.lowercase(),
+            targetId = targetId,
+            seasonNumber = seasonNum,
+            episodeNumber = episodeNum
+        )
     }
 
     override fun onPictureInPictureModeChanged(
@@ -216,6 +237,7 @@ class MainActivity : ComponentActivity() {
 private fun SanFlixRootApp(
     repository: SanFlixRepository,
     localPrefs: LocalPreferencesStore,
+    localAdminCms: LocalAdminCmsStore,
     isInPipMode: Boolean,
     appResumeTick: Int,
     pendingDeepLink: PendingDeepLink?,
@@ -244,6 +266,16 @@ private fun SanFlixRootApp(
         }
     }
 
+    // Silently restore previously authorized Google account (zero popup / zero login wall)
+    LaunchedEffect(firebaseAuth) {
+        if (firebaseAuth != null && firebaseAuth.currentUser == null) {
+            val act = context.findActivity()
+            if (act != null) {
+                attemptAutoSignIn(act, credentialManager)
+            }
+        }
+    }
+
     // Strict Signature Crimson (#E50914) & Pitch Black (#000000) Studio Theme
     SanFlixTheme(preset = SanFlixThemePreset.CRIMSON_BLACK) {
         if (showSplash) {
@@ -261,6 +293,7 @@ private fun SanFlixRootApp(
                             SanFlixViewModel(
                                 repository = repository,
                                 localPrefs = localPrefs,
+                                localAdminCms = localAdminCms,
                                 currentUserId = uid,
                                 currentUserEmail = currentUser?.email,
                                 currentUserDisplayName = currentUser?.displayName
@@ -322,6 +355,7 @@ private fun SanFlixMainShell(
     val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
     val localPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
     val adminAdsConfig by viewModel.adminAdsConfig.collectAsStateWithLifecycle()
+    val firebaseSyncStatus by viewModel.firebaseSyncStatus.collectAsStateWithLifecycle()
     val ultraBoostUnlockedIds by viewModel.ultraBoostUnlockedMovieIds.collectAsStateWithLifecycle()
 
     val selectedHomeChip by viewModel.selectedHomeChip.collectAsStateWithLifecycle()
@@ -332,13 +366,46 @@ private fun SanFlixMainShell(
 
     var currentTab by rememberSaveable { mutableStateOf(SanFlixTab.HOME) }
     var selectedDetailTitle by remember { mutableStateOf<CatalogTitle?>(null) }
-    var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
+    var selectedDetailSeason by remember { mutableStateOf<Int?>(null) }
+    var selectedDetailEpisode by remember { mutableStateOf<Int?>(null) }
     var openProfileUpdateSheet by remember { mutableStateOf(false) }
     var showHomeAlertsSheet by remember { mutableStateOf(false) }
     var showNotificationPermissionDialog by remember { mutableStateOf(false) }
     var pendingUnlockAction by remember { mutableStateOf<PendingUnlockAction?>(null) }
     var showUnlockedToast by remember { mutableStateOf(false) }
     var isAdminStudioOpen by rememberSaveable { mutableStateOf(false) }
+
+    val playbackController = remember(context) {
+        SanFlixPlaybackController(
+            appContext = context.applicationContext,
+            scope = scope,
+            onSaveProgress = { req, posMs, durMs ->
+                val cat = req.catalogTitle
+                if (cat != null && !req.liveStream) {
+                    viewModel.saveWatchProgress(
+                        titleId = cat.id,
+                        title = cat.title,
+                        episodeLabel = req.subtitle.ifBlank { cat.qualityBadge },
+                        positionMs = posMs,
+                        durationMs = durMs,
+                        posterDrawableKey = cat.posterDrawableKey,
+                        posterUrl = cat.posterUrl
+                    )
+                }
+            }
+        )
+    }
+
+    DisposableEffect(playbackController) {
+        val mainAct = context.findActivity() as? MainActivity
+        mainAct?.onAppBackgroundedCallback = { isSysPip ->
+            playbackController.onAppBackgrounded(isSystemPip = isSysPip)
+        }
+        onDispose {
+            mainAct?.onAppBackgroundedCallback = null
+            playbackController.dispose()
+        }
+    }
 
     // Re-evaluate 5-minute exit grace period whenever the app returns from background
     LaunchedEffect(appResumeTick) {
@@ -352,10 +419,19 @@ private fun SanFlixMainShell(
         }
     }
 
+    val startPlaybackNow: (PlaybackRequest) -> Unit = { req ->
+        playbackController.startPlayback(
+            request = req,
+            dataSaverEnabled = localPrefs.dataSaverEnabled,
+            autoPlay = true,
+            startUltraBoost = req.id in ultraBoostUnlockedIds
+        )
+    }
+
     val requestPlayWithSessionGate: (PlaybackRequest) -> Unit = { req ->
         req.catalogTitle?.let { viewModel.recordTitleInterest(it) }
         if (viewModel.isSessionCurrentlyUnlocked()) {
-            activePlayback = req
+            startPlaybackNow(req)
         } else {
             pendingUnlockAction = PendingUnlockAction.PlayStream(req)
         }
@@ -376,7 +452,74 @@ private fun SanFlixMainShell(
         viewModel.markNotificationPermissionPrompted()
         viewModel.setPushNotificationsEnabled(granted)
         if (granted) {
-            Toast.makeText(context, "Notifications enabled", Toast.LENGTH_SHORT).show()
+            NotificationTopicManager.ensureChannel(context)
+            Toast.makeText(context, "YouTube-style notifications enabled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Sync 4 granular FCM category topics whenever user notification preferences change
+    LaunchedEffect(
+        localPrefs.pushNotificationsEnabled,
+        localPrefs.notifyNewMovies,
+        localPrefs.notifySeriesAndEpisodes,
+        localPrefs.notifyLiveTvUpdates,
+        localPrefs.notifyAppUpdates
+    ) {
+        NotificationTopicManager.syncPreferenceTopics(localPrefs)
+    }
+
+    // Bridge live Firestore & Admin alerts to native Android notifications (respecting all 4 preferences + strict deduplication)
+    var hasSeededAlertBaseline by remember { mutableStateOf(false) }
+    LaunchedEffect(
+        notifications,
+        localPrefs.pushNotificationsEnabled,
+        localPrefs.notifyNewMovies,
+        localPrefs.notifySeriesAndEpisodes,
+        localPrefs.notifyLiveTvUpdates,
+        localPrefs.notifyAppUpdates
+    ) {
+        val latest = notifications.firstOrNull() ?: return@LaunchedEffect
+        val eventKey = latest.eventKey.ifBlank { latest.id }
+        if (eventKey.isBlank()) return@LaunchedEffect
+
+        val alreadyNotified = eventKey == localPrefs.lastNotifiedAlertId ||
+            eventKey in localPrefs.notifiedEventKeys
+        val createdAtMs = latest.createdAt?.toDate()?.time ?: 0L
+        val isVeryRecent = createdAtMs > 0L && (System.currentTimeMillis() - createdAtMs) in 0L..180_000L
+
+        if (!hasSeededAlertBaseline) {
+            hasSeededAlertBaseline = true
+            if (alreadyNotified) return@LaunchedEffect
+            if (!isVeryRecent) {
+                viewModel.tryClaimNotifiedEventKey(eventKey)
+                return@LaunchedEffect
+            }
+        } else if (alreadyNotified) {
+            return@LaunchedEffect
+        }
+
+        if (!ContentPublishNotificationEngine.isCategoryAllowed(latest.category, localPrefs)) {
+            viewModel.tryClaimNotifiedEventKey(eventKey)
+            return@LaunchedEffect
+        }
+
+        if (NotificationTopicManager.hasNotificationPermission(context)) {
+            val claimed = viewModel.tryClaimNotifiedEventKey(eventKey)
+            if (!claimed) return@LaunchedEffect
+
+            val deepLinkType = ContentPublishNotificationEngine.resolveDeepLinkType(latest.category)
+            NotificationTopicManager.showYouTubeStyleAlert(
+                context = context.applicationContext,
+                notificationId = eventKey.hashCode(),
+                title = latest.title.ifBlank { "SanFlix Pro" },
+                body = latest.message.ifBlank { "New content is now available on SanFlix Pro." },
+                posterUrl = latest.posterUrl,
+                deepLinkType = deepLinkType,
+                targetId = latest.targetId,
+                seasonNumber = latest.seasonNumber,
+                episodeNumber = latest.episodeNumber,
+                eventKey = eventKey
+            )
         }
     }
 
@@ -411,47 +554,57 @@ private fun SanFlixMainShell(
         UnityRewardedAdManager.syncAndInitialize(context, adminAdsConfig)
     }
 
-    // Keep FCM global topic "sanflix_all_users" synced with user preference
-    LaunchedEffect(localPrefs.pushNotificationsEnabled) {
-        NotificationTopicManager.syncGlobalTopicSubscription(localPrefs.pushNotificationsEnabled)
-    }
-
-    // Handle FCM deep-link taps into specific Movie/Series, Live TV channel, or OTA Update sheet
+    // Handle native notification / WATCH NOW deep links directly to the exact Movie, Series, Episode, Season, or Live TV channel
     LaunchedEffect(pendingDeepLink, titles, liveChannels) {
         val link = pendingDeepLink ?: return@LaunchedEffect
+        val normalizedType = link.type.lowercase()
         when {
-            link.type.contains("update") -> {
+            normalizedType.contains("update") -> {
+                isAdminStudioOpen = false
                 selectedDetailTitle = null
-                activePlayback = null
+                selectedDetailSeason = null
+                selectedDetailEpisode = null
+                playbackController.stopAndClose()
                 currentTab = SanFlixTab.PROFILE
                 openProfileUpdateSheet = true
                 onConsumeDeepLink()
             }
-            link.type.contains("live") -> {
+            normalizedType.contains("live") -> {
                 val matchedChannel = liveChannels.firstOrNull { it.id == link.targetId }
                 if (matchedChannel != null) {
-                    requestPlayWithSessionGate(
-                        PlaybackRequest(
-                            id = matchedChannel.id,
-                            title = matchedChannel.name,
-                            subtitle = matchedChannel.currentProgram,
-                            streamUrl = matchedChannel.streamUrl,
-                            liveStream = true
-                        )
-                    )
-                    onConsumeDeepLink()
-                } else {
+                    isAdminStudioOpen = false
+                    selectedDetailTitle = null
                     currentTab = SanFlixTab.LIVE_TV
-                    if (link.targetId.isBlank()) onConsumeDeepLink()
+                    if (matchedChannel.streamUrl.isNotBlank()) {
+                        requestPlayWithSessionGate(
+                            PlaybackRequest(
+                                id = matchedChannel.id,
+                                title = matchedChannel.name,
+                                subtitle = matchedChannel.currentProgram,
+                                streamUrl = matchedChannel.streamUrl,
+                                liveStream = true,
+                                artworkUrl = matchedChannel.logoUrl
+                            )
+                        )
+                    }
+                    onConsumeDeepLink()
+                } else if (link.targetId.isBlank()) {
+                    isAdminStudioOpen = false
+                    currentTab = SanFlixTab.LIVE_TV
+                    onConsumeDeepLink()
                 }
             }
             else -> {
                 val matchedTitle = titles.firstOrNull { it.id == link.targetId }
                 if (matchedTitle != null) {
-                    requestOpenTitleWithSessionGate(matchedTitle)
+                    isAdminStudioOpen = false
+                    playbackController.stopAndClose()
+                    selectedDetailSeason = link.seasonNumber.takeIf { it > 0 }
+                    selectedDetailEpisode = link.episodeNumber.takeIf { it > 0 }
+                    selectedDetailTitle = matchedTitle
+                    viewModel.recordTitleInterest(matchedTitle)
                     onConsumeDeepLink()
                 } else if (link.targetId.isBlank()) {
-                    currentTab = SanFlixTab.HOME
                     onConsumeDeepLink()
                 }
             }
@@ -468,7 +621,6 @@ private fun SanFlixMainShell(
 
     if (isAdminStudioOpen) {
         AdminStudioScreen(
-            isAdminAuthenticated = viewModel.isAdminUser,
             publishedItems = adminPublishedItems,
             registeredUsers = registeredUsers,
             notifications = notifications,
@@ -478,31 +630,58 @@ private fun SanFlixMainShell(
             supportConfig = supportConfig,
             activeLiveChannelsCount = liveChannels.size,
             firestoreLiveChannelsCount = firestoreLiveChannelCount,
-            savedTmdbApiKey = localPrefs.tmdbApiKeyOverride,
-            onSaveTmdbApiKey = { key -> viewModel.saveTmdbApiKeyOverride(key) },
-            onSignInAdminGoogle = {
+            firebaseSyncStatus = firebaseSyncStatus,
+            onConnectFirebaseCloud = {
                 val act = context.findActivity()
                 if (act != null) {
                     scope.launch {
                         onGoogleSignInClicked(act, credentialManager).fold(
-                            onSuccess = {
+                            onSuccess = { signedInUser ->
                                 Toast.makeText(
                                     context,
-                                    "Google Sign-In verified",
+                                    "Connected: ${signedInUser.email ?: "Google Account"} — syncing to Firebase",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             },
                             onFailure = { err ->
                                 Toast.makeText(
                                     context,
-                                    err.message ?: "Sign-in cancelled",
-                                    Toast.LENGTH_SHORT
+                                    err.message ?: "Google Sign-In cancelled",
+                                    Toast.LENGTH_LONG
                                 ).show()
                             }
                         )
                     }
                 }
             },
+            onWebGoogleSignIn = {
+                val act = context.findActivity()
+                if (act != null) {
+                    scope.launch {
+                        signInWithGoogleWebOAuth(act).fold(
+                            onSuccess = { signedInUser ->
+                                Toast.makeText(
+                                    context,
+                                    "Connected via Web Login: ${signedInUser.email ?: "Google Account"}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.message ?: "Google Web Login failed",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        )
+                    }
+                }
+            },
+            onSyncPendingToFirebase = { cb ->
+                viewModel.syncPendingLocalItemsToFirebase(cb)
+            },
+            savedTmdbApiKey = localPrefs.tmdbApiKeyOverride,
+            onSaveTmdbApiKey = { key -> viewModel.saveTmdbApiKeyOverride(key) },
             onRefreshLiveFeeds = { viewModel.refreshDynamicLiveFeeds() },
             onSyncOfficialLiveToCms = { cb ->
                 viewModel.syncOfficialLiveChannelsToCms(cb)
@@ -554,32 +733,23 @@ private fun SanFlixMainShell(
         Modifier
     }
 
+    val activeRequest = playbackController.activeRequest
+    val showFullScreenPlayer = activeRequest != null && (!playbackController.isMiniPlayer || isInPipMode)
+
     Box(modifier = Modifier.fillMaxSize()) {
-        if (activePlayback != null) {
-            val request = activePlayback!!
+        if (showFullScreenPlayer) {
+            val request = activeRequest!!
             VideoPlayerScreen(
                 request = request,
+                controller = playbackController,
                 localPrefs = localPrefs,
                 adminAdsConfig = adminAdsConfig,
                 isUltraBoostUnlockedForMovie = request.id in ultraBoostUnlockedIds,
                 isInPipMode = isInPipMode,
                 onRecordDailyInterstitialShown = { viewModel.recordDailyInterstitialShown() },
                 onUnlockUltraBoostForMovie = { movieId -> viewModel.unlockUltraBoostForMovie(movieId) },
-                onSaveProgress = { posMs, durMs ->
-                    val cat = request.catalogTitle
-                    if (cat != null && !request.liveStream) {
-                        viewModel.saveWatchProgress(
-                            titleId = cat.id,
-                            title = cat.title,
-                            episodeLabel = request.subtitle.ifBlank { cat.qualityBadge },
-                            positionMs = posMs,
-                            durationMs = durMs,
-                            posterDrawableKey = cat.posterDrawableKey,
-                            posterUrl = cat.posterUrl
-                        )
-                    }
-                },
-                onBack = { activePlayback = null }
+                onMinimizeToInAppPip = { playbackController.enterInAppMiniPlayer() },
+                onBack = { playbackController.stopAndClose() }
             )
         } else if (selectedDetailTitle != null) {
             val detail = selectedDetailTitle!!
@@ -591,8 +761,14 @@ private fun SanFlixMainShell(
                     allActresses = actresses,
                     watchHistory = watchHistory,
                     recentSearches = localPrefs.recentSearches,
+                    initialSeasonNumber = selectedDetailSeason,
+                    highlightedEpisodeNumber = selectedDetailEpisode,
                     isSavedInMyList = inList,
-                    onBack = { selectedDetailTitle = null },
+                    onBack = {
+                        selectedDetailTitle = null
+                        selectedDetailSeason = null
+                        selectedDetailEpisode = null
+                    },
                     onWatchNow = { item, ep ->
                         val url = ep?.streamUrl?.ifBlank { item.streamUrl } ?: item.streamUrl
                         if (url.isNotBlank()) {
@@ -603,6 +779,7 @@ private fun SanFlixMainShell(
                                     subtitle = if (ep != null) "S${ep.season} E${ep.number} • ${ep.title}" else "${item.language} • ${item.qualityBadge}",
                                     streamUrl = url,
                                     liveStream = false,
+                                    artworkUrl = item.posterUrl,
                                     catalogTitle = item
                                 )
                             )
@@ -747,7 +924,8 @@ private fun SanFlixMainShell(
                                         title = ch.name,
                                         subtitle = ch.currentProgram,
                                         streamUrl = ch.streamUrl,
-                                        liveStream = true
+                                        liveStream = true,
+                                        artworkUrl = ch.logoUrl
                                     )
                                 )
                             } else {
@@ -773,6 +951,7 @@ private fun SanFlixMainShell(
                                         streamUrl = matched.streamUrl,
                                         liveStream = false,
                                         startPositionMs = latestHistory?.positionMs ?: 0L,
+                                        artworkUrl = matched.posterUrl,
                                         catalogTitle = matched
                                     )
                                 )
@@ -814,7 +993,8 @@ private fun SanFlixMainShell(
                                         title = ch.name,
                                         subtitle = ch.currentProgram,
                                         streamUrl = ch.streamUrl,
-                                        liveStream = true
+                                        liveStream = true,
+                                        artworkUrl = ch.logoUrl
                                     )
                                 )
                             } else {
@@ -843,6 +1023,7 @@ private fun SanFlixMainShell(
                                         streamUrl = title.streamUrl,
                                         liveStream = false,
                                         startPositionMs = pos,
+                                        artworkUrl = title.posterUrl,
                                         catalogTitle = title
                                     )
                                 )
@@ -868,6 +1049,8 @@ private fun SanFlixMainShell(
                         onConsumeUpdateSheetTrigger = { openProfileUpdateSheet = false },
                         onToggleLiteMode = { enabled -> viewModel.setDataSaverEnabled(enabled) },
                         onToggleKidsMode = { enabled -> viewModel.setKidsModeEnabled(enabled) },
+                        onSaveKidsPin = { pin -> viewModel.setKidsModePin(pin) },
+                        onOpenNotificationSettings = { showHomeAlertsSheet = true },
                         onActivateAiPass = { viewModel.grant24HourEnhancePass() },
                         onClearCache = { viewModel.clearAppCache(context, silent = true) },
                         onOpenMyList = { currentTab = SanFlixTab.MY_LIST },
@@ -888,7 +1071,30 @@ private fun SanFlixMainShell(
                                             Toast.makeText(
                                                 context,
                                                 err.message ?: "Sign-in cancelled",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        onSignInWithGoogleWeb = {
+                            val act = context.findActivity()
+                            if (act != null) {
+                                scope.launch {
+                                    signInWithGoogleWebOAuth(act).fold(
+                                        onSuccess = { signedInUser ->
+                                            Toast.makeText(
+                                                context,
+                                                "Signed in as ${signedInUser.email ?: signedInUser.displayName ?: "Member"}",
                                                 Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        onFailure = { err ->
+                                            Toast.makeText(
+                                                context,
+                                                err.message ?: "Google Web Login failed",
+                                                Toast.LENGTH_LONG
                                             ).show()
                                         }
                                     )
@@ -913,6 +1119,14 @@ private fun SanFlixMainShell(
             }
         }
 
+        // Draggable Floating In-App PiP (Mini-Player inside SanFlix while browsing)
+        if (activeRequest != null && playbackController.isMiniPlayer && !isInPipMode) {
+            InAppMiniPlayerOverlay(
+                controller = playbackController,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         // Floating One-Time Session Unlock Modal (with deep vignette over blurred background grid)
         val pendingAction = pendingUnlockAction
         if (pendingAction != null) {
@@ -926,7 +1140,7 @@ private fun SanFlixMainShell(
                     showUnlockedToast = true
                     when (actionToLaunch) {
                         is PendingUnlockAction.PlayStream -> {
-                            activePlayback = actionToLaunch.request
+                            startPlaybackNow(actionToLaunch.request)
                         }
                         is PendingUnlockAction.OpenTitleAndPlay -> {
                             val title = actionToLaunch.title
@@ -934,17 +1148,20 @@ private fun SanFlixMainShell(
                             val firstEp = title.episodes.firstOrNull { it.streamUrl.isNotBlank() }
                             val directUrl = firstEp?.streamUrl?.ifBlank { title.streamUrl } ?: title.streamUrl
                             if (directUrl.isNotBlank()) {
-                                activePlayback = PlaybackRequest(
-                                    id = if (firstEp != null) "${title.id}_s${firstEp.season}e${firstEp.number}" else title.id,
-                                    title = title.title,
-                                    subtitle = if (firstEp != null) {
-                                        "S${firstEp.season} E${firstEp.number} • ${firstEp.title}"
-                                    } else {
-                                        "${title.language} • ${title.qualityBadge}"
-                                    },
-                                    streamUrl = directUrl,
-                                    liveStream = false,
-                                    catalogTitle = title
+                                startPlaybackNow(
+                                    PlaybackRequest(
+                                        id = if (firstEp != null) "${title.id}_s${firstEp.season}e${firstEp.number}" else title.id,
+                                        title = title.title,
+                                        subtitle = if (firstEp != null) {
+                                            "S${firstEp.season} E${firstEp.number} • ${firstEp.title}"
+                                        } else {
+                                            "${title.language} • ${title.qualityBadge}"
+                                        },
+                                        streamUrl = directUrl,
+                                        liveStream = false,
+                                        artworkUrl = title.posterUrl,
+                                        catalogTitle = title
+                                    )
                                 )
                             }
                         }
@@ -965,15 +1182,104 @@ private fun SanFlixMainShell(
         HomeAlertsBottomSheet(
             notifications = notifications,
             pushEnabled = localPrefs.pushNotificationsEnabled,
+            notifyNewMovies = localPrefs.notifyNewMovies,
+            notifySeriesAndEpisodes = localPrefs.notifySeriesAndEpisodes,
+            notifyLiveTvUpdates = localPrefs.notifyLiveTvUpdates,
+            notifyAppUpdates = localPrefs.notifyAppUpdates,
             onTogglePush = { enabled -> viewModel.setPushNotificationsEnabled(enabled) },
+            onToggleNewMovies = { enabled -> viewModel.setNotifyNewMovies(enabled) },
+            onToggleSeriesAndEpisodes = { enabled -> viewModel.setNotifySeriesAndEpisodes(enabled) },
+            onToggleLiveTvUpdates = { enabled -> viewModel.setNotifyLiveTvUpdates(enabled) },
+            onToggleAppUpdates = { enabled -> viewModel.setNotifyAppUpdates(enabled) },
+            onSendTestNotification = {
+                scope.launch {
+                    val sampleAlert = notifications.firstOrNull()
+                    val sampleTitle = titles.firstOrNull { it.posterUrl.isNotBlank() } ?: titles.firstOrNull()
+                    val sampleLive = liveChannels.firstOrNull { it.logoUrl.isNotBlank() } ?: liveChannels.firstOrNull()
+
+                    val notifTitle: String
+                    val notifBody: String
+                    val notifPoster: String
+                    val notifType: String
+                    val notifTargetId: String
+                    var notifSeason = 0
+                    var notifEpisode = 0
+
+                    when {
+                        sampleAlert != null -> {
+                            notifTitle = sampleAlert.title.ifBlank { "SanFlix Pro" }
+                            notifBody = sampleAlert.message.ifBlank { "Tap WATCH NOW to open on SanFlix Pro." }
+                            notifPoster = sampleAlert.posterUrl
+                            notifType = ContentPublishNotificationEngine.resolveDeepLinkType(sampleAlert.category)
+                            notifTargetId = sampleAlert.targetId
+                            notifSeason = sampleAlert.seasonNumber
+                            notifEpisode = sampleAlert.episodeNumber
+                        }
+                        sampleTitle != null -> {
+                            val built = ContentPublishNotificationEngine.buildAlertForType(
+                                type = if (sampleTitle.series) {
+                                    com.example.notifications.PublishNotificationType.NEW_SERIES
+                                } else {
+                                    com.example.notifications.PublishNotificationType.NEW_MOVIE
+                                },
+                                contentName = sampleTitle.title,
+                                targetId = sampleTitle.id,
+                                posterUrl = sampleTitle.posterUrl
+                            )
+                            notifTitle = built.title
+                            notifBody = built.message
+                            notifPoster = built.posterUrl
+                            notifType = built.type.deepLinkType
+                            notifTargetId = built.targetId
+                        }
+                        sampleLive != null -> {
+                            val built = ContentPublishNotificationEngine.buildAlertForType(
+                                type = com.example.notifications.PublishNotificationType.NEW_LIVE_TV,
+                                contentName = sampleLive.name,
+                                targetId = sampleLive.id,
+                                posterUrl = sampleLive.logoUrl
+                            )
+                            notifTitle = built.title
+                            notifBody = built.message
+                            notifPoster = built.posterUrl
+                            notifType = built.type.deepLinkType
+                            notifTargetId = built.targetId
+                        }
+                        else -> {
+                            notifTitle = "🎬 New Movie Added!"
+                            notifBody = "New releases are now available on SanFlix Pro. Watch Now!"
+                            notifPoster = ""
+                            notifType = SanFlixNotificationConstants.TYPE_MOVIE
+                            notifTargetId = ""
+                        }
+                    }
+
+                    val posted = NotificationTopicManager.showYouTubeStyleAlert(
+                        context = context.applicationContext,
+                        notificationId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt(),
+                        title = notifTitle,
+                        body = notifBody,
+                        posterUrl = notifPoster,
+                        deepLinkType = notifType,
+                        targetId = notifTargetId,
+                        seasonNumber = notifSeason,
+                        episodeNumber = notifEpisode
+                    )
+                    Toast.makeText(
+                        context,
+                        if (posted) "Notification sent! Check your status bar" else "Please allow notification permission",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
             onNotificationClicked = { alert ->
-                val cat = alert.category.uppercase()
+                val resolvedType = ContentPublishNotificationEngine.resolveDeepLinkType(alert.category)
                 when {
-                    cat.contains("UPDATE") -> {
+                    resolvedType == SanFlixNotificationConstants.TYPE_APP_UPDATE -> {
                         currentTab = SanFlixTab.PROFILE
                         openProfileUpdateSheet = true
                     }
-                    cat.contains("LIVE") -> {
+                    resolvedType == SanFlixNotificationConstants.TYPE_LIVE_TV -> {
                         val ch = liveChannels.firstOrNull { it.id == alert.targetId }
                         if (ch != null && ch.streamUrl.isNotBlank()) {
                             requestPlayWithSessionGate(
@@ -982,7 +1288,8 @@ private fun SanFlixMainShell(
                                     title = ch.name,
                                     subtitle = ch.currentProgram,
                                     streamUrl = ch.streamUrl,
-                                    liveStream = true
+                                    liveStream = true,
+                                    artworkUrl = ch.logoUrl
                                 )
                             )
                         } else {
@@ -992,7 +1299,10 @@ private fun SanFlixMainShell(
                     else -> {
                         val title = titles.firstOrNull { it.id == alert.targetId }
                         if (title != null) {
-                            requestOpenTitleWithSessionGate(title)
+                            selectedDetailSeason = alert.seasonNumber.takeIf { it > 0 }
+                            selectedDetailEpisode = alert.episodeNumber.takeIf { it > 0 }
+                            selectedDetailTitle = title
+                            viewModel.recordTitleInterest(title)
                         }
                     }
                 }

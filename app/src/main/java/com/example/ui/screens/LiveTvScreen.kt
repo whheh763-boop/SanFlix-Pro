@@ -68,12 +68,13 @@ fun LiveTvScreen(
         channels.filter { ch ->
             ch.name.isNotBlank() &&
                 !ch.category.equals("News", ignoreCase = true) &&
+                ch.streamUrl.trim().startsWith("http", ignoreCase = true) &&
                 !ch.streamUrl.contains("example.com", ignoreCase = true)
         }.distinctBy { it.id }
     }
 
     val categories = remember(verifiedChannels) {
-        val preferredOrder = listOf("Music", "Sports", "Kids", "Nepali Movies")
+        val preferredOrder = listOf("TV Shows", "Movies", "Music", "Kids", "Sports")
         val dynamicCats = verifiedChannels.map { it.category.trim() }
             .filter { it.isNotBlank() && !it.equals("News", ignoreCase = true) }
             .distinct()
@@ -86,7 +87,7 @@ fun LiveTvScreen(
             addAll(ordered)
         }
     }
-    val regions = listOf("All Regions", "India", "Nepal")
+    val regions = listOf("All Regions", "India", "Nepal", "Global")
 
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
     var selectedRegion by rememberSaveable { mutableStateOf("All Regions") }

@@ -603,19 +603,65 @@ internal fun LiteModeActivatedSheet(
 }
 
 // =====================================================================
-// MODAL 2: SAFE KIDS MODE 4-DIGIT PARENTAL PIN PAD
+// MODAL 2: SAFE KIDS MODE 4-DIGIT USER-DEFINED PASSCODE PAD
 // =====================================================================
+internal enum class KidsPinMode {
+    CREATE_PASSCODE,
+    VERIFY_TO_DISABLE,
+    CHANGE_PASSCODE
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ParentalPinBottomSheet(
+    mode: KidsPinMode,
+    savedPin: String,
+    onPinCreated: (String) -> Unit,
     onPinVerified: () -> Unit,
-    onIncorrectPin: () -> Unit,
+    onFeedback: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var pinInput by remember { mutableStateOf("") }
+    var verifiedCurrentForChange by remember { mutableStateOf(false) }
+    var firstEntryForCreate by remember { mutableStateOf<String?>(null) }
     val shakeOffset = remember { Animatable(0f) }
+
+    val isEnteringCurrent = mode == KidsPinMode.VERIFY_TO_DISABLE ||
+        (mode == KidsPinMode.CHANGE_PASSCODE && !verifiedCurrentForChange)
+    val isConfirmingNew = !isEnteringCurrent && firstEntryForCreate != null
+
+    val titleText = when {
+        mode == KidsPinMode.VERIFY_TO_DISABLE -> "Enter Kids Passcode"
+        mode == KidsPinMode.CHANGE_PASSCODE && !verifiedCurrentForChange -> "Enter Current Passcode"
+        isConfirmingNew -> "Confirm Your Passcode"
+        mode == KidsPinMode.CHANGE_PASSCODE -> "Create New Passcode"
+        else -> "Create Kids Passcode"
+    }
+
+    val subtitleText = when {
+        mode == KidsPinMode.VERIFY_TO_DISABLE ->
+            "Enter your 4-digit passcode to turn OFF Safe Kids Mode."
+        mode == KidsPinMode.CHANGE_PASSCODE && !verifiedCurrentForChange ->
+            "Verify your existing 4-digit passcode before setting a new one."
+        isConfirmingNew ->
+            "Re-enter the same 4-digit passcode to confirm & lock Kids Mode."
+        mode == KidsPinMode.CHANGE_PASSCODE ->
+            "Choose a new 4-digit passcode for Safe Kids Mode."
+        else ->
+            "Set your own 4-digit passcode for the first time. You will need it to turn OFF Kids Mode."
+    }
+
+    suspend fun triggerShakeAndReset(clearFirstEntry: Boolean = false) {
+        for (dx in listOf(-14f, 14f, -10f, 10f, -6f, 6f, 0f)) {
+            shakeOffset.animateTo(dx, tween(45))
+        }
+        pinInput = ""
+        if (clearFirstEntry) {
+            firstEntryForCreate = null
+        }
+    }
 
     fun pressDigit(digit: String) {
         if (pinInput.length >= 4) return
@@ -624,14 +670,36 @@ internal fun ParentalPinBottomSheet(
         if (next.length == 4) {
             scope.launch {
                 delay(160L)
-                if (next == "1234") {
-                    onPinVerified()
-                } else {
-                    onIncorrectPin()
-                    for (dx in listOf(-14f, 14f, -10f, 10f, -6f, 6f, 0f)) {
-                        shakeOffset.animateTo(dx, tween(45))
+                when {
+                    mode == KidsPinMode.VERIFY_TO_DISABLE -> {
+                        if (savedPin.isBlank() || next == savedPin) {
+                            onPinVerified()
+                        } else {
+                            onFeedback("Incorrect passcode")
+                            triggerShakeAndReset()
+                        }
                     }
-                    pinInput = ""
+                    mode == KidsPinMode.CHANGE_PASSCODE && !verifiedCurrentForChange -> {
+                        if (next == savedPin) {
+                            verifiedCurrentForChange = true
+                            pinInput = ""
+                        } else {
+                            onFeedback("Current passcode is incorrect")
+                            triggerShakeAndReset()
+                        }
+                    }
+                    firstEntryForCreate == null -> {
+                        firstEntryForCreate = next
+                        pinInput = ""
+                    }
+                    else -> {
+                        if (next == firstEntryForCreate) {
+                            onPinCreated(next)
+                        } else {
+                            onFeedback("Passcodes did not match. Try again.")
+                            triggerShakeAndReset(clearFirstEntry = true)
+                        }
+                    }
                 }
             }
         }
@@ -683,7 +751,7 @@ internal fun ParentalPinBottomSheet(
                 }
 
                 Text(
-                    text = "Enter Parental PIN",
+                    text = titleText,
                     fontFamily = OutfitFontFamily,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 18.sp,
@@ -691,14 +759,10 @@ internal fun ParentalPinBottomSheet(
                 )
 
                 Text(
-                    text = buildAnnotatedString {
-                        append("Enter 4-digit PIN to exit Safe Kids Mode ")
-                        withStyle(SpanStyle(color = ProfilePalette.Neutral500)) {
-                            append("(Default PIN: 1234)")
-                        }
-                    },
+                    text = subtitleText,
                     fontFamily = PlusJakartaFontFamily,
                     fontSize = 12.sp,
+                    lineHeight = 17.sp,
                     color = ProfilePalette.Neutral400,
                     textAlign = TextAlign.Center
                 )

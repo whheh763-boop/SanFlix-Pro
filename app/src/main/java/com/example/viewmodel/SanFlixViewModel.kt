@@ -8,6 +8,7 @@ import com.example.BuildConfig
 import com.example.data.firebase.SanFlixRepository
 import com.example.data.live.DefaultLiveTvCatalog
 import com.example.data.live.LiveTvFeedRepository
+import com.example.data.local.LocalAdminCmsStore
 import com.example.data.local.LocalAppPreferences
 import com.example.data.local.LocalPreferencesStore
 import com.example.data.model.ActressProfile
@@ -26,7 +27,9 @@ import com.example.data.model.WatchHistoryEntry
 import com.example.data.tmdb.StreamValidationResult
 import com.example.data.tmdb.TmdbAutoFillResult
 import com.example.data.tmdb.TmdbRepository
+import com.example.notifications.ContentPublishNotificationEngine
 import com.example.notifications.NotificationTopicManager
+import com.example.notifications.PublishableContentSnapshot
 import com.example.ui.theme.SanFlixThemePreset
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.CancellationException
@@ -40,12 +43,24 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class FirebaseSyncStatus(
+    val firebaseConfigured: Boolean = false,
+    val signedInEmail: String? = null,
+    val isAdminCloudConnected: Boolean = false,
+    val cloudItemsCount: Int = 0,
+    val pendingLocalCount: Int = 0,
+    val isSyncing: Boolean = false,
+    val lastSyncError: String? = null
+)
 
 class SanFlixViewModel(
     private val repository: SanFlixRepository,
     private val localPrefs: LocalPreferencesStore,
+    private val localAdminCms: LocalAdminCmsStore,
     private val currentUserId: String?,
     private val currentUserEmail: String?,
     private val currentUserDisplayName: String,
@@ -80,111 +95,191 @@ class SanFlixViewModel(
             initialValue = LocalAppPreferences()
         )
 
-    // Live Firebase admin_config/ads (readable in Guest Mode and Signed-In Mode)
-    val adminAdsConfig: StateFlow<AdminAdsConfig> = repository.observeAdminAdsConfig()
-        .catch { err ->
-            if (err is CancellationException) throw err
-            Log.w(TAG, "Admin ads config listener notice: ${err.message}")
-            emit(AdminAdsConfig())
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = AdminAdsConfig()
-        )
+    // Live Firebase admin_config/ads merged with local Admin Studio config
+    val adminAdsConfig: StateFlow<AdminAdsConfig> = combine(
+        repository.observeAdminAdsConfig()
+            .catch { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Admin ads config listener notice: ${err.message}")
+                emit(AdminAdsConfig())
+            },
+        localAdminCms.state
+    ) { remote, local ->
+        local.adsConfig ?: remote
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = localAdminCms.state.value.adsConfig ?: AdminAdsConfig()
+    )
 
-    // Live Firebase admin_config/app_update
-    val appUpdateConfig: StateFlow<AppUpdateConfig?> = repository.observeAppUpdateConfig()
-        .catch { err ->
-            if (err is CancellationException) throw err
-            Log.w(TAG, "App update config listener notice: ${err.message}")
-            emit(null)
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = null
-        )
+    // Live Firebase admin_config/app_update merged with local Admin Studio OTA config
+    val appUpdateConfig: StateFlow<AppUpdateConfig?> = combine(
+        repository.observeAppUpdateConfig()
+            .catch { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "App update config listener notice: ${err.message}")
+                emit(null)
+            },
+        localAdminCms.state
+    ) { remote, local ->
+        local.appUpdateConfig ?: remote
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = localAdminCms.state.value.appUpdateConfig
+    )
 
-    // Live Firebase admin_config/support (Dynamic WhatsApp Help & Support)
-    val supportConfig: StateFlow<SupportConfig> = repository.observeSupportConfig()
-        .catch { err ->
-            if (err is CancellationException) throw err
-            Log.w(TAG, "Support config listener notice: ${err.message}")
-            emit(SupportConfig())
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = SupportConfig()
-        )
+    // Live Firebase admin_config/support merged with local Admin Studio support config
+    val supportConfig: StateFlow<SupportConfig> = combine(
+        repository.observeSupportConfig()
+            .catch { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Support config listener notice: ${err.message}")
+                emit(SupportConfig())
+            },
+        localAdminCms.state
+    ) { remote, local ->
+        local.supportConfig ?: remote
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = localAdminCms.state.value.supportConfig ?: SupportConfig()
+    )
 
-    // 100% Live Firestore Movies + Web Series (ZERO sample/dummy fallback items)
+    private val _cloudMoviesCount = MutableStateFlow(0)
+    private val _cloudSeriesCount = MutableStateFlow(0)
+    private val _cloudLiveCount = MutableStateFlow(0)
+    private val _isSyncingCloud = MutableStateFlow(false)
+    private val _lastSyncError = MutableStateFlow<String?>(null)
+
+    // Live Firestore Movies + Web Series merged with persistent Admin Studio uploads
     private val moviesFlow = repository.observeMovies()
-        .onEach { _isCatalogLoaded.value = true }
+        .onEach { list ->
+            _cloudMoviesCount.value = list.size
+            _isCatalogLoaded.value = true
+        }
         .catch { err ->
             if (err is CancellationException) throw err
             Log.w(TAG, "Movies listener error: ${err.message}")
+            _lastSyncError.value = err.message
             _isCatalogLoaded.value = true
             emit(emptyList())
         }
+        .onStart { emit(emptyList()) }
 
     private val webSeriesFlow = repository.observeWebSeries()
-        .onEach { _isCatalogLoaded.value = true }
+        .onEach { list ->
+            _cloudSeriesCount.value = list.size
+            _isCatalogLoaded.value = true
+        }
         .catch { err ->
             if (err is CancellationException) throw err
             Log.w(TAG, "Web series listener error: ${err.message}")
+            _lastSyncError.value = err.message
             _isCatalogLoaded.value = true
             emit(emptyList())
         }
+        .onStart { emit(emptyList()) }
 
-    private val firestoreTitlesFlow = combine(moviesFlow, webSeriesFlow) { movies, series ->
-        val seen = HashSet<String>()
-        buildList {
-            for (m in movies) {
-                if (seen.add(m.id)) add(m)
-            }
-            for (s in series) {
-                if (seen.add(s.id)) add(s)
-            }
+    private val mergedTitlesFlow = combine(
+        moviesFlow,
+        webSeriesFlow,
+        localAdminCms.state
+    ) { movies, series, localCms ->
+        val deleted = localCms.deletedIds
+        val byId = LinkedHashMap<String, CatalogTitle>()
+        for (item in localCms.titles) {
+            if (item.id !in deleted) byId[item.id] = item
         }
+        for (m in movies) {
+            if (m.id !in deleted && !byId.containsKey(m.id)) byId[m.id] = m
+        }
+        for (s in series) {
+            if (s.id !in deleted && !byId.containsKey(s.id)) byId[s.id] = s
+        }
+        byId.values.sortedByDescending { it.createdAtMillis }
     }
 
-    // Strictly 100% Admin-published Firestore catalog (ZERO auto-fetched TMDB or fallback copies)
-    val catalogTitles: StateFlow<List<CatalogTitle>> = firestoreTitlesFlow
+    val catalogTitles: StateFlow<List<CatalogTitle>> = mergedTitlesFlow
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = emptyList()
+            initialValue = localAdminCms.state.value.titles
         )
 
-    // Live Firestore Live TV CMS channels (takes priority over dynamic official FTA feeds)
+    // Live Firestore + local Admin Studio Live TV CMS channels
     private val firestoreLiveChannelsFlow = repository.observeLiveTv()
+        .onEach { list -> _cloudLiveCount.value = list.size }
         .catch { err ->
             if (err is CancellationException) throw err
             Log.w(TAG, "Live TV listener error: ${err.message}")
+            _lastSyncError.value = err.message
             emit(emptyList())
         }
+        .onStart { emit(emptyList()) }
 
-    val firestoreLiveChannelCount: StateFlow<Int> = firestoreLiveChannelsFlow
+    private val cmsLiveChannelsFlow = combine(
+        firestoreLiveChannelsFlow,
+        localAdminCms.state
+    ) { remote, localCms ->
+        val deleted = localCms.deletedIds
+        val byId = LinkedHashMap<String, LiveChannel>()
+        for (ch in localCms.liveChannels) {
+            if (ch.id !in deleted) byId[ch.id] = ch
+        }
+        for (ch in remote) {
+            if (ch.id !in deleted && !byId.containsKey(ch.id)) byId[ch.id] = ch
+        }
+        byId.values.toList()
+    }
+
+    val firebaseSyncStatus: StateFlow<FirebaseSyncStatus> = combine(
+        localAdminCms.state,
+        _cloudMoviesCount,
+        _cloudSeriesCount,
+        _cloudLiveCount,
+        combine(_isSyncingCloud, _lastSyncError) { syncing, err -> syncing to err }
+    ) { localCms, cloudMovies, cloudSeries, cloudLive, syncPair ->
+        val pendingTitles = localCms.titles.count { it.id.startsWith("local_") }
+        val pendingChannels = localCms.liveChannels.count { it.id.startsWith("local_") }
+        FirebaseSyncStatus(
+            firebaseConfigured = isFirebaseConfigured,
+            signedInEmail = currentUserEmail,
+            isAdminCloudConnected = isAdminUser && isFirebaseConfigured,
+            cloudItemsCount = cloudMovies + cloudSeries + cloudLive,
+            pendingLocalCount = pendingTitles + pendingChannels,
+            isSyncing = syncPair.first,
+            lastSyncError = syncPair.second
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = FirebaseSyncStatus(
+            firebaseConfigured = isFirebaseConfigured,
+            signedInEmail = currentUserEmail,
+            isAdminCloudConnected = isAdminUser && isFirebaseConfigured
+        )
+    )
+
+    val firestoreLiveChannelCount: StateFlow<Int> = cmsLiveChannelsFlow
         .map { list -> list.count { liveTvFeedRepository.isValidOfficialChannel(it) } }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = 0
+            initialValue = localAdminCms.state.value.liveChannels.size
         )
 
     val liveChannels: StateFlow<List<LiveChannel>> = combine(
-        firestoreLiveChannelsFlow,
+        cmsLiveChannelsFlow,
         _dynamicOfficialLiveChannels
-    ) { remoteChannels, dynamicChannels ->
-        val validRemote = remoteChannels.filter { liveTvFeedRepository.isValidOfficialChannel(it) }
-        val remoteByKey = validRemote.associateBy { it.name.trim().lowercase() }
+    ) { cmsChannels, dynamicChannels ->
+        val validCms = cmsChannels.filter { liveTvFeedRepository.isValidOfficialChannel(it) }
+        val cmsByKey = validCms.associateBy { it.name.trim().lowercase() }
         val merged = buildList {
-            addAll(validRemote)
+            addAll(validCms)
             for (ftaCh in dynamicChannels) {
                 if (liveTvFeedRepository.isValidOfficialChannel(ftaCh) &&
-                    !remoteByKey.containsKey(ftaCh.name.trim().lowercase())
+                    !cmsByKey.containsKey(ftaCh.name.trim().lowercase())
                 ) {
                     add(ftaCh)
                 }
@@ -197,10 +292,10 @@ class SanFlixViewModel(
         initialValue = DefaultLiveTvCatalog.verifiedOfficialChannels
     )
 
-    // Unified live Firestore catalog list across movies, web_series, and live_tv for Admin Studio
+    // Unified catalog list across movies, web_series, and live_tv for Admin Studio Content Library
     val adminPublishedItems: StateFlow<List<AdminPublishedItem>> = combine(
-        firestoreTitlesFlow,
-        firestoreLiveChannelsFlow
+        mergedTitlesFlow,
+        cmsLiveChannelsFlow
     ) { titles, channels ->
         val titleItems = titles.map { item ->
             AdminPublishedItem(
@@ -322,18 +417,27 @@ class SanFlixViewModel(
             initialValue = emptyList()
         )
 
-    // Live Admin Alerts Feed (New Movie/Series Uploads, Live TV Additions, App Version Updates)
-    val notifications: StateFlow<List<AdminNotificationItem>> = repository.observeNotifications()
-        .catch { err ->
-            if (err is CancellationException) throw err
-            Log.w(TAG, "Notifications listener error: ${err.message}")
-            emit(emptyList())
+    // Live Admin Alerts Feed merged with local Admin Studio alerts
+    val notifications: StateFlow<List<AdminNotificationItem>> = combine(
+        repository.observeNotifications()
+            .catch { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Notifications listener error: ${err.message}")
+                emit(emptyList())
+            },
+        localAdminCms.state
+    ) { remote, localCms ->
+        val byId = LinkedHashMap<String, AdminNotificationItem>()
+        for (item in remote) byId[item.id] = item
+        for (item in localCms.notifications) {
+            if (!byId.containsKey(item.id)) byId[item.id] = item
         }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = emptyList()
-        )
+        byId.values.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = localAdminCms.state.value.notifications
+    )
 
     // Unread indicator for Home Top Bar Notification Bell
     val hasUnreadAlerts: StateFlow<Boolean> = combine(
@@ -414,6 +518,9 @@ class SanFlixViewModel(
         if (currentUserId != null) {
             syncUserProfileToCloud(currentUserId)
         }
+        if (isAdminUser && isFirebaseConfigured) {
+            syncPendingLocalItemsToFirebase()
+        }
         refreshDynamicLiveFeeds()
     }
 
@@ -480,6 +587,18 @@ class SanFlixViewModel(
         }
     }
 
+    fun setKidsModePin(pin: String) {
+        viewModelScope.launch {
+            localPrefs.setKidsModePin(pin)
+        }
+    }
+
+    fun setLastNotifiedAlertId(alertId: String) {
+        viewModelScope.launch {
+            localPrefs.setLastNotifiedAlertId(alertId)
+        }
+    }
+
     fun grant24HourEnhancePass() {
         viewModelScope.launch {
             localPrefs.grant24HourEnhancePass(System.currentTimeMillis())
@@ -489,8 +608,45 @@ class SanFlixViewModel(
     fun setPushNotificationsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             localPrefs.setPushNotificationsEnabled(enabled)
-            NotificationTopicManager.syncGlobalTopicSubscription(enabled)
+            val updated = localPreferences.value.copy(pushNotificationsEnabled = enabled)
+            NotificationTopicManager.syncPreferenceTopics(updated)
         }
+    }
+
+    fun setNotifyNewMovies(enabled: Boolean) {
+        viewModelScope.launch {
+            localPrefs.setNotifyNewMovies(enabled)
+            val updated = localPreferences.value.copy(notifyNewMovies = enabled)
+            NotificationTopicManager.syncPreferenceTopics(updated)
+        }
+    }
+
+    fun setNotifySeriesAndEpisodes(enabled: Boolean) {
+        viewModelScope.launch {
+            localPrefs.setNotifySeriesAndEpisodes(enabled)
+            val updated = localPreferences.value.copy(notifySeriesAndEpisodes = enabled)
+            NotificationTopicManager.syncPreferenceTopics(updated)
+        }
+    }
+
+    fun setNotifyLiveTvUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            localPrefs.setNotifyLiveTvUpdates(enabled)
+            val updated = localPreferences.value.copy(notifyLiveTvUpdates = enabled)
+            NotificationTopicManager.syncPreferenceTopics(updated)
+        }
+    }
+
+    fun setNotifyAppUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            localPrefs.setNotifyAppUpdates(enabled)
+            val updated = localPreferences.value.copy(notifyAppUpdates = enabled)
+            NotificationTopicManager.syncPreferenceTopics(updated)
+        }
+    }
+
+    suspend fun tryClaimNotifiedEventKey(eventKey: String): Boolean {
+        return localPrefs.tryClaimNotifiedEventKey(eventKey)
     }
 
     fun markNotificationPermissionPrompted() {
@@ -724,7 +880,7 @@ class SanFlixViewModel(
     }
 
     // =========================================================================
-    // ADMIN STUDIO LIVE FIREBASE ACTIONS
+    // ADMIN STUDIO ACTIONS (Direct Immediate Publishing + Automatic Cloud Sync)
     // =========================================================================
 
     fun publishAdminContent(
@@ -741,48 +897,20 @@ class SanFlixViewModel(
         autoPushAlert: Boolean,
         onResult: (Boolean, String) -> Unit
     ) {
-        viewModelScope.launch {
-            val result = repository.publishAdminContent(
-                collection = collection,
-                title = title,
-                quality = quality,
-                category = category,
-                language = language,
-                posterUrl = posterUrl,
-                bannerUrl = bannerUrl,
-                streamUrl = streamUrl,
-                isFeatured = isFeatured,
-                isLive = isLive
-            )
-            result.fold(
-                onSuccess = { docId ->
-                    if (autoPushAlert) {
-                        val subtitleParts = listOfNotNull(
-                            quality.trim().ifBlank { "4K HDR" },
-                            language.trim().ifBlank { null },
-                            category.trim().ifBlank { null }
-                        )
-                        val notifType = if (collection == "live_tv") "LIVE_TV" else "CONTENT"
-                        repository.publishAdminNotification(
-                            title = "New in $collection: ${title.trim()}",
-                            message = subtitleParts.joinToString(" • "),
-                            posterUrl = posterUrl.trim(),
-                            targetContentId = docId,
-                            type = notifType
-                        )
-                    }
-                    onResult(true, "Published \"${title.trim()}\" to $collection")
-                },
-                onFailure = { err ->
-                    val msg = if (!isAdminUser) {
-                        "Sign in with Admin Google Account to publish to Firestore"
-                    } else {
-                        err.message ?: "Publish failed"
-                    }
-                    onResult(false, msg)
-                }
-            )
-        }
+        val pkg = AdminContentPackage(
+            collection = collection,
+            title = title,
+            posterUrl = posterUrl,
+            bannerUrl = bannerUrl,
+            tags = category.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+            language = language,
+            server1Url = streamUrl,
+            isPremium = quality.contains("4K", ignoreCase = true) || quality.contains("HDR", ignoreCase = true),
+            isFeatured = isFeatured,
+            isLive = isLive,
+            autoPushAlert = autoPushAlert
+        )
+        publishContentPackage(pkg, onResult)
     }
 
     fun toggleAdminItemFeatured(
@@ -792,17 +920,11 @@ class SanFlixViewModel(
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            repository.toggleContentFeatured(collection, docId, nextFeatured).fold(
-                onSuccess = {
-                    onResult(true, if (nextFeatured) "Marked as Featured Hero" else "Removed from Featured")
-                },
-                onFailure = { err ->
-                    onResult(
-                        false,
-                        if (!isAdminUser) "Admin Google Sign-In required" else err.message ?: "Update failed"
-                    )
-                }
-            )
+            localAdminCms.toggleFeatured(collection, docId, nextFeatured)
+            if (isAdminUser && isFirebaseConfigured && !docId.startsWith("local_")) {
+                repository.toggleContentFeatured(collection, docId, nextFeatured)
+            }
+            onResult(true, if (nextFeatured) "Marked as Featured Hero" else "Removed from Featured")
         }
     }
 
@@ -812,15 +934,11 @@ class SanFlixViewModel(
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            repository.deleteContentItem(collection, docId).fold(
-                onSuccess = { onResult(true, "Deleted item from $collection") },
-                onFailure = { err ->
-                    onResult(
-                        false,
-                        if (!isAdminUser) "Admin Google Sign-In required" else err.message ?: "Delete failed"
-                    )
-                }
-            )
+            localAdminCms.deleteItem(docId)
+            if (isAdminUser && isFirebaseConfigured && !docId.startsWith("local_")) {
+                repository.deleteContentItem(collection, docId)
+            }
+            onResult(true, "Deleted item from $collection")
         }
     }
 
@@ -832,21 +950,28 @@ class SanFlixViewModel(
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            repository.saveAdminAdsConfig(
+            val cleanConfig = AdminAdsConfig(
+                unityGameId = unityGameId.trim(),
+                rewardedPlacementId = rewardedPlacementId.trim(),
+                interstitialPlacementId = interstitialPlacementId.trim(),
                 enableRealAds = enableRealAds,
-                unityGameId = unityGameId,
-                rewardedPlacementId = rewardedPlacementId,
-                interstitialPlacementId = interstitialPlacementId
-            ).fold(
-                onSuccess = {
-                    onResult(true, "Ads config saved (${if (enableRealAds) "LIVE" else "TEST"})")
-                },
-                onFailure = { err ->
-                    onResult(
-                        false,
-                        if (!isAdminUser) "Admin Google Sign-In required" else err.message ?: "Save failed"
-                    )
-                }
+                updatedAt = Timestamp.now()
+            )
+            localAdminCms.saveAdsConfig(cleanConfig)
+            val syncedCloud = if (isAdminUser && isFirebaseConfigured) {
+                repository.saveAdminAdsConfig(
+                    enableRealAds = enableRealAds,
+                    unityGameId = unityGameId,
+                    rewardedPlacementId = rewardedPlacementId,
+                    interstitialPlacementId = interstitialPlacementId
+                ).isSuccess
+            } else {
+                false
+            }
+            val mode = if (enableRealAds) "LIVE" else "TEST"
+            onResult(
+                true,
+                if (syncedCloud) "Ads config synced to Firebase ($mode)" else "Ads config saved ($mode)"
             )
         }
     }
@@ -860,20 +985,23 @@ class SanFlixViewModel(
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            repository.publishAdminNotification(
-                title = title,
-                message = message,
-                posterUrl = posterUrl,
-                targetContentId = targetContentId,
-                type = type
-            ).fold(
-                onSuccess = { onResult(true, "Alert broadcast queued for sanflix_all_users") },
-                onFailure = { err ->
-                    onResult(
-                        false,
-                        if (!isAdminUser) "Admin Google Sign-In required" else err.message ?: "Send failed"
-                    )
-                }
+            val syncedCloud = if (isAdminUser && isFirebaseConfigured) {
+                repository.publishAdminNotification(
+                    title = title,
+                    message = message,
+                    posterUrl = posterUrl,
+                    targetContentId = targetContentId,
+                    type = type
+                ).isSuccess
+            } else {
+                false
+            }
+            if (!syncedCloud) {
+                localAdminCms.addNotification(title, message, posterUrl, targetContentId, type)
+            }
+            onResult(
+                true,
+                if (syncedCloud) "Alert broadcast sent to Firebase" else "Alert saved & queued"
             )
         }
     }
@@ -885,28 +1013,44 @@ class SanFlixViewModel(
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            repository.publishOtaRelease(
-                latestVersion = latestVersion,
-                apkUrl = apkUrl,
-                releaseNotes = releaseNotes
-            ).fold(
-                onSuccess = {
-                    val cleanVer = latestVersion.trim().removePrefix("v").removePrefix("V")
-                    repository.publishAdminNotification(
-                        title = "App Update v$cleanVer",
-                        message = releaseNotes.trim().ifBlank { "New release available." },
-                        posterUrl = "",
-                        targetContentId = "",
-                        type = "UPDATE"
-                    )
-                    onResult(true, "OTA v$cleanVer published to Firebase")
-                },
-                onFailure = { err ->
-                    onResult(
-                        false,
-                        if (!isAdminUser) "Admin Google Sign-In required" else err.message ?: "OTA publish failed"
-                    )
-                }
+            val cleanVer = latestVersion.trim().removePrefix("v").removePrefix("V")
+            val cleanUrl = apkUrl.trim()
+            val notesList = releaseNotes.lines()
+                .map { it.trim().removePrefix("•").trim() }
+                .filter { it.isNotEmpty() }
+            localAdminCms.saveAppUpdateConfig(
+                AppUpdateConfig(
+                    latestVersion = cleanVer,
+                    downloadUrl = cleanUrl,
+                    releaseNotes = notesList,
+                    updatedAt = Timestamp.now()
+                )
+            )
+            val syncedCloud = if (isAdminUser && isFirebaseConfigured) {
+                repository.publishOtaRelease(cleanVer, cleanUrl, releaseNotes).isSuccess
+            } else {
+                false
+            }
+            if (syncedCloud) {
+                repository.publishAdminNotification(
+                    title = "App Update v$cleanVer",
+                    message = releaseNotes.trim().ifBlank { "New release available." },
+                    posterUrl = "",
+                    targetContentId = "",
+                    type = "UPDATE"
+                )
+            } else {
+                localAdminCms.addNotification(
+                    title = "App Update v$cleanVer",
+                    message = releaseNotes.trim().ifBlank { "New release available." },
+                    posterUrl = "",
+                    targetContentId = "",
+                    type = "UPDATE"
+                )
+            }
+            onResult(
+                true,
+                if (syncedCloud) "OTA v$cleanVer published to Firebase" else "OTA v$cleanVer saved"
             )
         }
     }
@@ -922,14 +1066,22 @@ class SanFlixViewModel(
                 onResult(false, "Enter a valid WhatsApp number with country code")
                 return@launch
             }
-            repository.saveWhatsAppSupportConfig(digits, whatsappMessage).fold(
-                onSuccess = { onResult(true, "WhatsApp support saved to Firebase") },
-                onFailure = { err ->
-                    onResult(
-                        false,
-                        if (!isAdminUser) "Admin Google Sign-In required" else err.message ?: "Save failed"
-                    )
-                }
+            val cleanMsg = whatsappMessage.trim().ifBlank { "Hello SanFlix-Pro Support, I need help." }
+            localAdminCms.saveSupportConfig(
+                SupportConfig(
+                    whatsappNumber = digits,
+                    whatsappMessage = cleanMsg,
+                    updatedAt = Timestamp.now()
+                )
+            )
+            val syncedCloud = if (isAdminUser && isFirebaseConfigured) {
+                repository.saveWhatsAppSupportConfig(digits, cleanMsg).isSuccess
+            } else {
+                false
+            }
+            onResult(
+                true,
+                if (syncedCloud) "WhatsApp support saved to Firebase" else "WhatsApp support saved"
             )
         }
     }
@@ -973,7 +1125,6 @@ class SanFlixViewModel(
     ) {
         viewModelScope.launch {
             val cleanUrl = newStreamUrl.trim()
-            // Always update local report entry immediately
             localReports.value = localReports.value.map { existing ->
                 if (existing.id == report.id) {
                     existing.copy(resolved = true, updatedUrl = cleanUrl)
@@ -981,32 +1132,20 @@ class SanFlixViewModel(
                     existing
                 }
             }
-            if (report.id.startsWith("local_")) {
-                onResult(
-                    true,
-                    if (cleanUrl.isNotBlank()) "Updated URL & marked resolved" else "Report marked resolved"
-                )
-                return@launch
+            if (cleanUrl.isNotBlank() && report.contentId.isNotBlank()) {
+                localAdminCms.updateStreamUrl(report.collection, report.contentId, cleanUrl)
             }
-            repository.resolveBrokenLinkReport(
-                reportId = report.id,
-                collection = report.collection,
-                contentId = report.contentId,
-                newStreamUrl = cleanUrl
-            ).fold(
-                onSuccess = {
-                    onResult(
-                        true,
-                        if (cleanUrl.isNotBlank()) "Stream URL updated & report resolved" else "Report marked resolved"
-                    )
-                },
-                onFailure = { err ->
-                    onResult(
-                        false,
-                        if (!isAdminUser) "Admin Google Sign-In required to resolve cloud reports"
-                        else err.message ?: "Resolve failed"
-                    )
-                }
+            if (!report.id.startsWith("local_") && isAdminUser && isFirebaseConfigured) {
+                repository.resolveBrokenLinkReport(
+                    reportId = report.id,
+                    collection = report.collection,
+                    contentId = report.contentId,
+                    newStreamUrl = cleanUrl
+                )
+            }
+            onResult(
+                true,
+                if (cleanUrl.isNotBlank()) "Stream URL updated & report resolved" else "Report marked resolved"
             )
         }
     }
@@ -1016,35 +1155,208 @@ class SanFlixViewModel(
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            repository.publishContentPackage(pkg).fold(
-                onSuccess = { docId ->
-                    if (pkg.autoPushAlert && pkg.editDocId.isBlank()) {
-                        val subtitle = listOfNotNull(
-                            if (pkg.isPremium) "4K HDR" else "HD",
-                            pkg.language.trim().ifBlank { null },
-                            pkg.tags.firstOrNull()
-                        ).joinToString(" • ")
-                        val notifType = if (pkg.collection == "live_tv") "LIVE_TV" else "CONTENT"
-                        repository.publishAdminNotification(
-                            title = "New Release: ${pkg.title.trim()}",
-                            message = subtitle.ifBlank { "Now streaming on SanFlix-Pro" },
-                            posterUrl = pkg.posterUrl.trim(),
-                            targetContentId = docId,
-                            type = notifType
-                        )
+            // Snapshot existing item BEFORE write so we accurately detect:
+            // New Movie, New Series, New Season, New Episode, New Live TV — and ignore plain edits!
+            val previousPublishedItem = if (pkg.editDocId.isNotBlank()) {
+                adminPublishedItems.value.firstOrNull { it.id == pkg.editDocId }
+            } else {
+                null
+            }
+            val beforeSnapshot = previousPublishedItem?.let { prev ->
+                PublishableContentSnapshot(
+                    title = prev.title,
+                    published = true,
+                    posterUrl = prev.posterUrl,
+                    seasonsCount = prev.seasonsCount,
+                    episodes = prev.episodes
+                )
+            }
+
+            var cloudDocId: String? = null
+            var cloudFailureReason: String? = null
+            if (isAdminUser && isFirebaseConfigured) {
+                val cloudResult = repository.publishContentPackage(pkg)
+                cloudResult.fold(
+                    onSuccess = { docId ->
+                        cloudDocId = docId
+                        _lastSyncError.value = null
+                    },
+                    onFailure = { err ->
+                        cloudFailureReason = err.message ?: "Firestore write failed"
+                        _lastSyncError.value = cloudFailureReason
+                        Log.e(TAG, "Firebase publishContentPackage failed: $cloudFailureReason", err)
                     }
-                    val actionVerb = if (pkg.editDocId.isNotBlank()) "Updated" else "Injected"
-                    onResult(true, "$actionVerb \"${pkg.title.trim()}\" in ${pkg.collection}")
-                },
-                onFailure = { err ->
-                    val msg = if (!isAdminUser) {
-                        "Sign in with Admin Google Account to publish to Firestore"
-                    } else {
-                        err.message ?: "Publish failed"
-                    }
-                    onResult(false, msg)
-                }
+                )
+            }
+            val finalDocId = localAdminCms.upsertContentPackage(
+                pkg = pkg,
+                assignedDocId = cloudDocId
             )
+
+            // Automatic notification on successful publish (zero manual step required;
+            // drafts and plain edits of existing movies/channels/metadata return null)
+            val afterSnapshot = PublishableContentSnapshot(
+                title = pkg.title.trim(),
+                published = pkg.published,
+                posterUrl = pkg.posterUrl.trim().ifBlank { pkg.bannerUrl.trim() },
+                seasonsCount = pkg.seasonsCount,
+                episodes = pkg.episodes
+            )
+            val autoAlert = ContentPublishNotificationEngine.detectPublishEvent(
+                collection = pkg.collection,
+                docId = finalDocId,
+                before = beforeSnapshot,
+                after = afterSnapshot
+            )
+
+            if (autoAlert != null) {
+                if (cloudDocId != null) {
+                    repository.publishAdminNotification(
+                        title = autoAlert.title,
+                        message = autoAlert.message,
+                        posterUrl = autoAlert.posterUrl,
+                        targetContentId = autoAlert.targetId,
+                        type = autoAlert.type.categoryCode,
+                        seasonNumber = autoAlert.seasonNumber,
+                        episodeNumber = autoAlert.episodeNumber,
+                        eventKey = autoAlert.eventKey,
+                        topic = autoAlert.type.topic
+                    )
+                } else {
+                    localAdminCms.addNotification(
+                        title = autoAlert.title,
+                        message = autoAlert.message,
+                        posterUrl = autoAlert.posterUrl,
+                        targetContentId = autoAlert.targetId,
+                        type = autoAlert.type.categoryCode,
+                        seasonNumber = autoAlert.seasonNumber,
+                        episodeNumber = autoAlert.episodeNumber,
+                        eventKey = autoAlert.eventKey
+                    )
+                }
+            }
+
+            val actionVerb = if (pkg.editDocId.isNotBlank()) "Updated" else "Published"
+            val notifSuffix = if (autoAlert != null) " • Alert triggered" else ""
+            val message = when {
+                cloudDocId != null -> "$actionVerb \"${pkg.title.trim()}\" live to Firebase Cloud$notifSuffix"
+                cloudFailureReason != null -> "Saved locally (Firebase error: $cloudFailureReason)"
+                !isFirebaseConfigured -> "Saved locally (Firebase not configured in build)"
+                else -> "Saved on this device only — tap Connect Firebase above to save permanently"
+            }
+            onResult(true, message)
+        }
+    }
+
+    /**
+     * Automatically pushes any previously added local-only movies, series, and Live TV channels
+     * (`local_*` IDs) up to Firebase Firestore once the Admin Google account is active.
+     */
+    fun syncPendingLocalItemsToFirebase(
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            if (!isFirebaseConfigured) {
+                onResult?.invoke(false, "Firebase is not configured in this APK build")
+                return@launch
+            }
+            if (!isAdminUser) {
+                onResult?.invoke(false, "Sign in with $BOOTSTRAPPED_ADMIN_EMAIL to sync to Firebase Cloud")
+                return@launch
+            }
+            if (_isSyncingCloud.value) return@launch
+            _isSyncingCloud.value = true
+
+            var syncedCount = 0
+            var failedCount = 0
+            var firstError: String? = null
+
+            val snapshot = localAdminCms.state.value
+            val pendingTitles = snapshot.titles.filter { it.id.startsWith("local_") }
+            for (item in pendingTitles) {
+                val pkg = AdminContentPackage(
+                    editDocId = "",
+                    collection = if (item.series || item.collectionName == "web_series") "web_series" else "movies",
+                    title = item.title,
+                    tmdbId = item.tmdbId,
+                    synopsis = item.synopsis,
+                    castCrew = item.castNames.joinToString(", "),
+                    rating = item.rating,
+                    releaseYear = item.releaseYear,
+                    seasonsCount = item.seasonsCount,
+                    episodesCount = item.episodes.size,
+                    posterUrl = item.posterUrl,
+                    bannerUrl = item.bannerUrl,
+                    trailerYoutubeId = item.trailerYoutubeId,
+                    language = item.language,
+                    mediaFormat = item.mediaFormat,
+                    streamType = item.streamType,
+                    tags = item.genres,
+                    server1Url = item.streamUrl,
+                    server2Url = item.backupStreamUrls.getOrNull(0).orEmpty(),
+                    server3Url = item.backupStreamUrls.getOrNull(1).orEmpty(),
+                    server4Url = item.backupStreamUrls.getOrNull(2).orEmpty(),
+                    download480p = item.download480p,
+                    download720p = item.download720p,
+                    download1080p = item.download1080p,
+                    downloadHdr = item.downloadHdr,
+                    directStreamingMode = item.directStreamingMode,
+                    isPremium = item.qualityBadge.contains("4K", ignoreCase = true),
+                    matureRestricted = item.matureRestricted,
+                    isFeatured = item.featuredHero,
+                    isLive = item.isLive,
+                    published = item.published,
+                    episodes = item.episodes
+                )
+                repository.publishContentPackage(pkg).fold(
+                    onSuccess = { cloudId ->
+                        localAdminCms.promoteLocalTitleId(item.id, cloudId)
+                        syncedCount++
+                    },
+                    onFailure = { err ->
+                        failedCount++
+                        if (firstError == null) firstError = err.message
+                    }
+                )
+            }
+
+            val pendingChannels = snapshot.liveChannels.filter { it.id.startsWith("local_") }
+            for (ch in pendingChannels) {
+                val pkg = AdminContentPackage(
+                    editDocId = "",
+                    collection = "live_tv",
+                    title = ch.name,
+                    synopsis = ch.currentProgram,
+                    posterUrl = ch.logoUrl,
+                    bannerUrl = ch.bannerUrl,
+                    language = ch.language,
+                    tags = listOf(ch.category),
+                    server1Url = ch.streamUrl,
+                    isFeatured = ch.isFeatured,
+                    isLive = true,
+                    published = ch.published
+                )
+                repository.publishContentPackage(pkg).fold(
+                    onSuccess = { cloudId ->
+                        localAdminCms.promoteLocalChannelId(ch.id, cloudId)
+                        syncedCount++
+                    },
+                    onFailure = { err ->
+                        failedCount++
+                        if (firstError == null) firstError = err.message
+                    }
+                )
+            }
+
+            _isSyncingCloud.value = false
+            _lastSyncError.value = firstError
+
+            val summary = when {
+                failedCount > 0 -> "Synced $syncedCount item(s), $failedCount failed (${firstError ?: "check connection"})"
+                syncedCount > 0 -> "Synced $syncedCount local item(s) permanently to Firebase Cloud"
+                else -> "Firebase Cloud is up to date"
+            }
+            onResult?.invoke(failedCount == 0, summary)
         }
     }
 
@@ -1071,22 +1383,20 @@ class SanFlixViewModel(
             val latestChannels = liveTvFeedRepository.fetchDynamicOfficialLiveChannels()
                 .ifEmpty { DefaultLiveTvCatalog.verifiedOfficialChannels }
             _dynamicOfficialLiveChannels.value = latestChannels
-            repository.bulkImportLiveChannels(
-                channels = latestChannels,
-                deleteLegacyIds = DefaultLiveTvCatalog.LEGACY_REMOVED_CHANNEL_IDS
-            ).fold(
-                onSuccess = { count ->
-                    onResult(true, "Synced $count Live TV channels & cleaned old channels in Firestore CMS")
-                },
-                onFailure = { err ->
-                    val msg = if (!isAdminUser) {
-                        "Sign in with Admin Google Account to write to Firestore CMS"
-                    } else {
-                        err.message ?: "CMS sync failed"
-                    }
-                    onResult(false, msg)
-                }
-            )
+            localAdminCms.upsertLiveChannels(latestChannels)
+            val syncedCloudCount = if (isAdminUser && isFirebaseConfigured) {
+                repository.bulkImportLiveChannels(
+                    channels = latestChannels,
+                    deleteLegacyIds = DefaultLiveTvCatalog.LEGACY_REMOVED_CHANNEL_IDS
+                ).getOrNull()
+            } else {
+                null
+            }
+            if (syncedCloudCount != null) {
+                onResult(true, "Synced $syncedCloudCount Live TV channels to Firebase CMS")
+            } else {
+                onResult(true, "Synced ${latestChannels.size} Live TV channels to CMS")
+            }
         }
     }
 
@@ -1115,7 +1425,6 @@ class SanFlixViewModel(
                 onResult(false, "No verified HTTPS channels with official logos found in playlist")
                 return@launch
             }
-            // Immediately reflect in active session and persist to Firestore CMS
             val existingByName = _dynamicOfficialLiveChannels.value.associateBy { it.name.trim().lowercase() }
             val combined = buildList {
                 addAll(parsed)
@@ -1124,19 +1433,17 @@ class SanFlixViewModel(
                 }
             }
             _dynamicOfficialLiveChannels.value = combined
+            localAdminCms.upsertLiveChannels(parsed)
 
-            repository.bulkImportLiveChannels(parsed).fold(
-                onSuccess = { count ->
-                    onResult(true, "Imported $count live channels into Firestore CMS")
-                },
-                onFailure = { err ->
-                    val msg = if (!isAdminUser) {
-                        "Loaded ${parsed.size} channels locally • Sign in as Admin to save to Firestore CMS"
-                    } else {
-                        err.message ?: "M3U CMS import failed"
-                    }
-                    onResult(false, msg)
-                }
+            val cloudCount = if (isAdminUser && isFirebaseConfigured) {
+                repository.bulkImportLiveChannels(parsed).getOrNull()
+            } else {
+                null
+            }
+            onResult(
+                true,
+                if (cloudCount != null) "Imported $cloudCount channels to Firebase CMS"
+                else "Imported ${parsed.size} live channels to CMS"
             )
         }
     }
@@ -1152,18 +1459,16 @@ class SanFlixViewModel(
                 onResult(false, "Provide valid JSON with real HTTPS stream_url & official logo_url (no example.com)")
                 return@launch
             }
-            repository.bulkImportLiveChannels(parsed).fold(
-                onSuccess = { count ->
-                    onResult(true, "Imported $count JSON channels into Firestore Live TV CMS")
-                },
-                onFailure = { err ->
-                    val msg = if (!isAdminUser) {
-                        "Sign in with Admin Google Account to save JSON channels to Firestore"
-                    } else {
-                        err.message ?: "JSON import failed"
-                    }
-                    onResult(false, msg)
-                }
+            localAdminCms.upsertLiveChannels(parsed)
+            val cloudCount = if (isAdminUser && isFirebaseConfigured) {
+                repository.bulkImportLiveChannels(parsed).getOrNull()
+            } else {
+                null
+            }
+            onResult(
+                true,
+                if (cloudCount != null) "Imported $cloudCount JSON channels to Firebase CMS"
+                else "Imported ${parsed.size} JSON channels to CMS"
             )
         }
     }

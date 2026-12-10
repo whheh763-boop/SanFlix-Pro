@@ -9,7 +9,10 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -18,6 +21,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,13 +41,7 @@ private fun isFirebaseReady(context: Context): Boolean {
 }
 
 private fun resolveDefaultWebClientId(context: Context): String? {
-    val resId = context.resources.getIdentifier(
-        "default_web_client_id",
-        "string",
-        context.packageName
-    )
-    if (resId == 0) return null
-    return runCatching { context.getString(resId) }
+    return runCatching { context.getString(R.string.default_web_client_id) }
         .getOrNull()
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
@@ -87,7 +85,11 @@ suspend fun attemptAutoSignIn(
         ) {
             val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
             val firebaseCred = GoogleAuthProvider.getCredential(googleCred.idToken, null)
-            Firebase.auth.signInWithCredential(firebaseCred).await().user
+            val user = Firebase.auth.signInWithCredential(firebaseCred).await().user
+            if (user != null) {
+                runCatching { user.reload().await() }
+            }
+            user
         } else {
             null
         }
@@ -141,6 +143,7 @@ suspend fun onGoogleSignInClicked(
                 ?: return Result.failure(
                     IllegalStateException("Google Sign-In succeeded but user session was empty.")
                 )
+            runCatching { user.reload().await() }
             Result.success(user)
         } else {
             Result.failure(IllegalStateException("Unexpected credential type received."))
@@ -148,17 +151,55 @@ suspend fun onGoogleSignInClicked(
     } catch (e: CancellationException) {
         throw e
     } catch (e: GetCredentialCancellationException) {
-        Log.w(TAG, "User cancelled Google Sign-In", e)
-        Result.failure(IllegalStateException("Sign-in cancelled"))
-    } catch (e: NoCredentialException) {
-        Log.w(TAG, "No Google credential available (check Google account & SHA-1 fingerprint)", e)
+        Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
         Result.failure(
-            IllegalStateException(
-                "No Google account available or app SHA-1 fingerprint not authorized in Firebase."
-            )
+            IllegalStateException("Google Sign-In cancelled. Use 'Web Login' to sign in with Gmail & password.")
         )
+    } catch (e: NoCredentialException) {
+        Log.w("Auth", "No device Google credential available — launching Google Web OAuth fallback", e)
+        signInWithGoogleWebOAuth(activity)
+    } catch (e: GetCredentialProviderConfigurationException) {
+        Log.w("Auth", "Credential Manager provider unavailable — launching Google Web OAuth fallback", e)
+        signInWithGoogleWebOAuth(activity)
+    } catch (e: GetCredentialUnsupportedException) {
+        Log.w("Auth", "Credential Manager unsupported — launching Google Web OAuth fallback", e)
+        signInWithGoogleWebOAuth(activity)
     } catch (e: Exception) {
-        Log.e(TAG, "Google Sign-In failed: ${e.message}", e)
+        Log.e("Auth", "Google Sign-In failed: ${e.message}", e)
+        Result.failure(e)
+    }
+}
+
+/**
+ * Interactive Google OAuth Web flow via Firebase Auth (`google.com` provider).
+ * Opens Google's official sign-in & account creation page in Chrome Custom Tabs so users can
+ * manually type their Gmail + password or create a Google account even when Android Credential Manager
+ * has no saved account or an APK signing SHA-1 mismatch occurs.
+ */
+suspend fun signInWithGoogleWebOAuth(activity: Activity): Result<FirebaseUser> {
+    return try {
+        if (!isFirebaseReady(activity)) {
+            return Result.failure(
+                IllegalStateException("Firebase is not configured in this APK build.")
+            )
+        }
+        val provider = OAuthProvider.newBuilder("google.com")
+            .setScopes(listOf("email", "profile"))
+            .addCustomParameter("prompt", "select_account")
+            .build()
+        val authResult = Firebase.auth
+            .startActivityForSignInWithProvider(activity, provider)
+            .await()
+        val user = authResult.user
+            ?: return Result.failure(
+                IllegalStateException("Google Web Login succeeded but user session was empty.")
+            )
+        runCatching { user.reload().await() }
+        Result.success(user)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("Auth", "Google Web OAuth sign-in failed: ${e.message}", e)
         Result.failure(e)
     }
 }

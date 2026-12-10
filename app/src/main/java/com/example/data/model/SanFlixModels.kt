@@ -107,6 +107,7 @@ data class AdminContentPackage(
     val isFeatured: Boolean = false,
     val isLive: Boolean = false,
     val autoPushAlert: Boolean = true,
+    val published: Boolean = true,
     val episodes: List<EpisodeItem> = emptyList()
 )
 
@@ -133,6 +134,9 @@ data class AdminNotificationItem(
     val category: String = "NEW_MOVIE",
     val posterUrl: String = "",
     val targetId: String = "",
+    val seasonNumber: Int = 0,
+    val episodeNumber: Int = 0,
+    val eventKey: String = "",
     val createdAt: Timestamp? = null
 )
 
@@ -279,5 +283,6 @@ data class PlaybackRequest(
     val streamUrl: String,
     val liveStream: Boolean = false,
     val startPositionMs: Long = 0L,
+    val artworkUrl: String = "",
     val catalogTitle: CatalogTitle? = null
 )

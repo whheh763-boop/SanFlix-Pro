@@ -1272,7 +1272,7 @@ internal fun AdminContentInjectorTab(
                 )
                 AdminCheckboxRow(
                     label = "Auto-Push Alert on Publish",
-                    subtitle = "Broadcasts notification to sanflix_all_users topic",
+                    subtitle = "Automatically notifies users on new movies, series, seasons, episodes & Live TV (skips plain edits)",
                     checked = autoPushAlert,
                     onCheckedChange = { autoPushAlert = it },
                     testTag = "admin_flag_autopush"

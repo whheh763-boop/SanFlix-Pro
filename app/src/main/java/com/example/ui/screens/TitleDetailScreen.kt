@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,6 +84,8 @@ fun TitleDetailScreen(
     allActresses: List<ActressProfile>,
     watchHistory: List<WatchHistoryEntry> = emptyList(),
     recentSearches: List<String> = emptyList(),
+    initialSeasonNumber: Int? = null,
+    highlightedEpisodeNumber: Int? = null,
     isSavedInMyList: Boolean,
     onBack: () -> Unit,
     onWatchNow: (CatalogTitle, EpisodeItem?) -> Unit,
@@ -94,6 +97,27 @@ fun TitleDetailScreen(
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val availableSeasons = remember(title.id, title.episodes) {
+        title.episodes.map { it.season.coerceAtLeast(1) }.distinct().sorted().ifEmpty { listOf(1) }
+    }
+    var selectedSeason by remember(title.id, initialSeasonNumber) {
+        val targetSeason = initialSeasonNumber?.takeIf { it in availableSeasons }
+        mutableStateOf(targetSeason ?: availableSeasons.first())
+    }
+    val seasonEpisodes = remember(title.episodes, selectedSeason) {
+        val filtered = title.episodes.filter { it.season.coerceAtLeast(1) == selectedSeason }
+        filtered.ifEmpty { title.episodes }
+    }
+    val primaryEpisodeToPlay = remember(title.episodes, initialSeasonNumber, highlightedEpisodeNumber, seasonEpisodes) {
+        if (highlightedEpisodeNumber != null && highlightedEpisodeNumber > 0) {
+            title.episodes.firstOrNull { ep ->
+                ep.number == highlightedEpisodeNumber &&
+                    (initialSeasonNumber == null || initialSeasonNumber <= 0 || ep.season == initialSeasonNumber)
+            } ?: seasonEpisodes.firstOrNull()
+        } else {
+            seasonEpisodes.firstOrNull()
+        }
+    }
 
     val availableServers = remember(title.id, title.streamUrl, title.backupStreamUrls) {
         buildList {
@@ -423,7 +447,7 @@ fun TitleDetailScreen(
                 item(key = "detail_action_buttons") {
                     DetailActionButtonsBlock(
                         isReported = hasReportedLink,
-                        onWatchNow = { onWatchNow(resolvedTitleForPlayback, title.episodes.firstOrNull()) },
+                        onWatchNow = { onWatchNow(resolvedTitleForPlayback, primaryEpisodeToPlay) },
                         onTrailerClick = {
                             showTrailerDialog = true
                         },
@@ -580,21 +604,65 @@ fun TitleDetailScreen(
                 // Optional Episodes List (when Web Series has episodes)
                 if (title.episodes.isNotEmpty()) {
                     item(key = "detail_episodes_header") {
-                        DetailSectionTitle(
-                            title = "Season 1 • Episodes (${title.episodes.size})",
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            DetailSectionTitle(
+                                title = "Season $selectedSeason • Episodes (${seasonEpisodes.size})"
+                            )
+                            if (availableSeasons.size > 1) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(availableSeasons, key = { "season_tab_$it" }) { seasonNum ->
+                                        val isSelected = seasonNum == selectedSeason
+                                        Surface(
+                                            onClick = { selectedSeason = seasonNum },
+                                            shape = RoundedCornerShape(50),
+                                            color = if (isSelected) DetailPalette.Crimson else DetailPalette.SurfaceElevated,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) DetailPalette.Crimson else DetailPalette.Border
+                                            ),
+                                            modifier = Modifier.testTag("detail_season_tab_$seasonNum")
+                                        ) {
+                                            Text(
+                                                text = "Season $seasonNum",
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.5.sp,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    items(title.episodes, key = { "${it.season}_${it.number}" }) { episode ->
+                    items(seasonEpisodes, key = { "${it.season}_${it.number}" }) { episode ->
+                        val isHighlighted = highlightedEpisodeNumber != null &&
+                            episode.number == highlightedEpisodeNumber &&
+                            episode.season.coerceAtLeast(1) == selectedSeason
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
                                 .clickable { onWatchNow(title, episode) }
-                                .testTag("detail_episode_${episode.number}"),
+                                .testTag("detail_episode_s${episode.season}_e${episode.number}"),
                             shape = RoundedCornerShape(14.dp),
-                            color = DetailPalette.SurfaceCard,
-                            border = BorderStroke(1.dp, DetailPalette.Border)
+                            color = if (isHighlighted) {
+                                DetailPalette.Crimson.copy(alpha = 0.14f)
+                            } else {
+                                DetailPalette.SurfaceCard
+                            },
+                            border = BorderStroke(
+                                width = if (isHighlighted) 1.5.dp else 1.dp,
+                                color = if (isHighlighted) DetailPalette.Crimson else DetailPalette.Border
+                            )
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
@@ -615,13 +683,36 @@ fun TitleDetailScreen(
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "E${episode.number} • ${episode.title}",
-                                        fontFamily = OutfitFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        color = DetailPalette.TextPrimary
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "S${episode.season} E${episode.number} • ${episode.title}",
+                                            fontFamily = OutfitFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = DetailPalette.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isHighlighted) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = DetailPalette.Crimson
+                                            ) {
+                                                Text(
+                                                    text = "NEW",
+                                                    fontFamily = PlusJakartaFontFamily,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 9.sp,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = episode.synopsis,
                                         fontFamily = PlusJakartaFontFamily,

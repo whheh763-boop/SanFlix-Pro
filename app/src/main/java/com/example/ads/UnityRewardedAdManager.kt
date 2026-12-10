@@ -90,7 +90,8 @@ object UnityRewardedAdManager {
 
     fun syncAndInitialize(
         context: Context,
-        config: AdminAdsConfig = AdminAdsConfig()
+        config: AdminAdsConfig = AdminAdsConfig(),
+        forceInitialize: Boolean = false
     ) {
         val effectiveGameId = resolveEffectiveGameId(config)
         val effectiveRewarded = resolveRewardedPlacement(config)
@@ -105,7 +106,6 @@ object UnityRewardedAdManager {
         if (lastInitializedKey == key && UnityAds.isInitialized) {
             return
         }
-        lastInitializedKey = key
 
         _status.value = UnityAdsUiStatus(
             initialized = UnityAds.isInitialized,
@@ -119,6 +119,14 @@ object UnityRewardedAdManager {
                 "Live Unity Ads active"
             }
         )
+
+        // Avoid eager Unity Ads SDK startup (and Android AdServices MEASUREMENT_SERVICE binding)
+        // until real ads are enabled or an ad is explicitly requested by the user.
+        if (testMode && !forceInitialize) {
+            return
+        }
+
+        lastInitializedKey = key
 
         try {
             UnityAds.initialize(
@@ -166,7 +174,7 @@ object UnityRewardedAdManager {
     ) {
         val placement = resolveInterstitialPlacement(config)
         if (!UnityAds.isInitialized) {
-            syncAndInitialize(activity.applicationContext, config)
+            syncAndInitialize(activity.applicationContext, config, forceInitialize = true)
         }
 
         val safeFinish: (Boolean) -> Unit = { shown -> runOnMain { onFinished(shown) } }
@@ -241,7 +249,7 @@ object UnityRewardedAdManager {
     ) {
         val effectivePlacement = resolveRewardedPlacement(config)
         if (!UnityAds.isInitialized) {
-            syncAndInitialize(activity.applicationContext, config)
+            syncAndInitialize(activity.applicationContext, config, forceInitialize = true)
         }
 
         try {

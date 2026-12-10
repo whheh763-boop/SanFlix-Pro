@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -107,6 +108,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.data.live.DefaultLiveTvCatalog
 import com.example.data.model.ActressProfile
 import com.example.data.model.CatalogTitle
@@ -399,9 +401,20 @@ internal fun HomeAsyncImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop
 ) {
+    val context = LocalContext.current
     val shimmer = rememberHomeShimmerBrush()
+    val request = remember(url, context) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .addHeader(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+            .crossfade(true)
+            .build()
+    }
     SubcomposeAsyncImage(
-        model = url,
+        model = request,
         contentDescription = contentDescription,
         modifier = modifier,
         contentScale = contentScale,
@@ -414,10 +427,10 @@ internal fun HomeAsyncImage(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = contentDescription.take(2).uppercase(),
+                    text = contentDescription.take(3).uppercase(),
                     color = HomeDesignColors.TextZinc400,
                     fontWeight = FontWeight.Black,
-                    fontSize = 18.sp
+                    fontSize = 15.sp
                 )
             }
         }

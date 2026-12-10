@@ -8,9 +8,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect
 import android.media.AudioManager
-import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
-import android.util.Log
 import android.util.Rational
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -48,12 +46,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -82,7 +83,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -106,17 +106,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.ads.UnityRewardedAdManager
 import com.example.auth.findActivity
@@ -130,50 +120,11 @@ import java.util.Locale
 
 private val PlayerCrimson = Color(0xFFE50914)
 private val PlayerCrimsonBright = Color(0xFFFF3B47)
+private val PlayerAmber = Color(0xFFF59E0B)
 private val PlayerSheetBg = Color(0xFF111116)
 
 private enum class PlayerSheetType {
-    NONE, QUALITY, SPEED, TRACKS, SCREEN_MODE, ULTRA_BOOST_UNLOCK
-}
-
-@OptIn(UnstableApi::class)
-private enum class PlayerResizeMode(
-    val shortLabel: String,
-    val title: String,
-    val subtitle: String,
-    val exoResizeMode: Int
-) {
-    FIT(
-        shortLabel = "Fit",
-        title = "Fit Screen (Original)",
-        subtitle = "Full frame visible with original aspect ratio",
-        exoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-    ),
-    ZOOM(
-        shortLabel = "Full Zoom",
-        title = "Fit Full Screen (Zoom)",
-        subtitle = "Edge-to-edge full screen without black bars",
-        exoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-    ),
-    FILL(
-        shortLabel = "Stretch",
-        title = "Stretch Full Screen",
-        subtitle = "Fill 100% screen width and height",
-        exoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
-    );
-
-    fun next(): PlayerResizeMode = when (this) {
-        FIT -> ZOOM
-        ZOOM -> FILL
-        FILL -> FIT
-    }
-}
-
-private enum class VideoQualityOption(val label: String, val maxWidth: Int, val maxHeight: Int) {
-    AUTO("Auto (Adaptive)", Int.MAX_VALUE, Int.MAX_VALUE),
-    P1080("1080p Full HD", 1920, 1080),
-    P720("720p HD", 1280, 720),
-    P480("480p Data Saver", 854, 480)
+    NONE, QUALITY, SPEED, TRACKS, SCREEN_MODE, ULTRA_BOOST_UNLOCK, CAST, SLEEP_TIMER, PIP_CHOICE
 }
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
@@ -181,13 +132,14 @@ private enum class VideoQualityOption(val label: String, val maxWidth: Int, val 
 @Composable
 fun VideoPlayerScreen(
     request: PlaybackRequest,
+    controller: SanFlixPlaybackController,
     localPrefs: LocalAppPreferences,
     adminAdsConfig: AdminAdsConfig,
     isUltraBoostUnlockedForMovie: Boolean,
     isInPipMode: Boolean,
     onRecordDailyInterstitialShown: () -> Unit,
     onUnlockUltraBoostForMovie: (String) -> Unit,
-    onSaveProgress: (positionMs: Long, durationMs: Long) -> Unit,
+    onMinimizeToInAppPip: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -198,41 +150,71 @@ fun VideoPlayerScreen(
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
 
-    val exitPlayer: () -> Unit = {
+    val restoreSystemChrome: () -> Unit = {
         try {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.window?.let { win ->
+                win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val insetsController = WindowCompat.getInsetsController(win, win.decorView)
+                insetsController.show(WindowInsetsCompat.Type.systemBars())
+            }
         } catch (_: Exception) {
         }
+    }
+
+    val exitPlayer: () -> Unit = {
+        restoreSystemChrome()
         onBack()
+    }
+
+    val enterInAppPipCleanly: () -> Unit = {
+        restoreSystemChrome()
+        onMinimizeToInAppPip()
+    }
+
+    val launchSystemHomePip: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+            try {
+                if (controller.isAudioOnlyMode) {
+                    controller.setAudioOnlyMode(false)
+                }
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                activity.enterPictureInPictureMode(params)
+            } catch (_: Exception) {
+                Toast.makeText(context, "Home Screen PiP unavailable on this device", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "Home Screen PiP requires Android 8.0+", Toast.LENGTH_SHORT).show()
+        }
     }
 
     BackHandler {
         exitPlayer()
     }
 
-    // Keep screen awake + true edge-to-edge immersive fullscreen while player is active
-    DisposableEffect(activity) {
+    // Keep screen awake in Video Mode, but allow screen-off naturally in Audio Mode!
+    DisposableEffect(activity, controller.isAudioOnlyMode) {
         val win = activity?.window
         try {
             if (win != null) {
-                win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                val insetsController = WindowCompat.getInsetsController(win, win.decorView)
-                insetsController.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                insetsController.hide(WindowInsetsCompat.Type.systemBars())
+                if (controller.isAudioOnlyMode) {
+                    win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val insetsController = WindowCompat.getInsetsController(win, win.decorView)
+                    insetsController.show(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val insetsController = WindowCompat.getInsetsController(win, win.decorView)
+                    insetsController.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    insetsController.hide(WindowInsetsCompat.Type.systemBars())
+                }
             }
         } catch (_: Exception) {
         }
         onDispose {
-            try {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                if (win != null) {
-                    win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    val insetsController = WindowCompat.getInsetsController(win, win.decorView)
-                    insetsController.show(WindowInsetsCompat.Type.systemBars())
-                }
-            } catch (_: Exception) {
-            }
+            restoreSystemChrome()
         }
     }
 
@@ -240,30 +222,10 @@ fun VideoPlayerScreen(
         adminAdsConfig.enableRealAds &&
             UnityRewardedAdManager.shouldShowDailyInterstitial(localPrefs.lastDailyInterstitialAt)
     }
-
-    var isPlaying by remember { mutableStateOf(!needsDailyAdInitially) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var playbackError by remember(request.streamUrl) { mutableStateOf<String?>(null) }
-    var retryCounter by remember(request.streamUrl) { mutableStateOf(0) }
-    var waitingForDailyAd by remember { mutableStateOf(needsDailyAdInitially) }
-    var currentPositionMs by remember { mutableLongStateOf(request.startPositionMs) }
-    var durationMs by remember { mutableLongStateOf(0L) }
+    var waitingForDailyAd by remember(request.id) { mutableStateOf(needsDailyAdInitially) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(PlayerSheetType.NONE) }
-    var resizeModeOption by remember { mutableStateOf(PlayerResizeMode.FIT) }
-
-    var selectedQuality by remember {
-        mutableStateOf(
-            if (localPrefs.dataSaverEnabled) VideoQualityOption.P480 else VideoQualityOption.AUTO
-        )
-    }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
-    var selectedAudioTrack by remember { mutableStateOf("Original (Auto)") }
-    var selectedSubtitleTrack by remember { mutableStateOf("Off") }
-    var ultraBoostActive by remember(request.id) { mutableStateOf(isUltraBoostUnlockedForMovie) }
-
-    // Gesture HUD state
     var hudLabel by remember { mutableStateOf<String?>(null) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
     var brightnessLevel by remember {
@@ -272,6 +234,7 @@ fun VideoPlayerScreen(
         )
     }
     var adNoticeMessage by remember { mutableStateOf<String?>(null) }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     val toggleOrientation: () -> Unit = {
         if (activity != null) {
@@ -289,57 +252,18 @@ fun VideoPlayerScreen(
     }
 
     val cycleResizeMode: () -> Unit = {
-        val next = resizeModeOption.next()
-        resizeModeOption = next
+        val next = controller.resizeMode.next()
+        controller.resizeMode = next
         hudLabel = "Screen: ${next.title}"
-    }
-
-    val exoPlayer = remember(request.streamUrl, retryCounter) {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(15_000)
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-        val mediaSourceFactory = DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(httpFactory)
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(12_000, 45_000, 1_500, 2_500)
-            .build()
-
-        val mediaItemBuilder = MediaItem.Builder().setUri(request.streamUrl.trim())
-        val lowerUrl = request.streamUrl.trim().lowercase()
-        if (lowerUrl.contains(".m3u8") || (request.liveStream && !lowerUrl.contains(".mp4") && !lowerUrl.contains(".mpd"))) {
-            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-        } else if (lowerUrl.contains(".mpd")) {
-            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
-        }
-
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(loadControl)
-            .build()
-            .apply {
-                setMediaItem(mediaItemBuilder.build())
-                if (localPrefs.dataSaverEnabled) {
-                    trackSelectionParameters = trackSelectionParameters.buildUpon()
-                        .setMaxVideoSize(854, 480)
-                        .build()
-                }
-                if (request.startPositionMs > 0L && !request.liveStream) {
-                    seekTo(request.startPositionMs)
-                }
-                playWhenReady = !needsDailyAdInitially
-                prepare()
-            }
     }
 
     // Rule A (Daily 1-Ad): Play 1 short Unity Interstitial Ad once every 24 hours on first playback
     LaunchedEffect(request.id) {
         if (waitingForDailyAd) {
+            controller.pause()
             if (activity == null) {
                 waitingForDailyAd = false
-                exoPlayer.playWhenReady = true
-                exoPlayer.play()
+                controller.play()
             } else {
                 var completed = false
                 UnityRewardedAdManager.showDailyInterstitialAd(
@@ -348,50 +272,27 @@ fun VideoPlayerScreen(
                     onFinished = { shown ->
                         if (!completed) {
                             completed = true
-                            if (shown) {
-                                onRecordDailyInterstitialShown()
-                            }
+                            if (shown) onRecordDailyInterstitialShown()
                             waitingForDailyAd = false
-                            exoPlayer.playWhenReady = true
-                            exoPlayer.play()
+                            controller.play()
                         }
                     }
                 )
-                // Safety timeout so playback never hangs if ad network is unreachable
                 delay(4_500L)
                 if (!completed) {
                     completed = true
                     waitingForDailyAd = false
-                    exoPlayer.playWhenReady = true
-                    exoPlayer.play()
+                    controller.play()
                 }
             }
         }
     }
 
-    var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
-    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
-
-    // Rule B: Real-time Ultra Boost HDR (Visual HDR Contrast/Sharpening + LoudnessEnhancer Audio Boost)
-    LaunchedEffect(ultraBoostActive, exoPlayer, playerViewRef) {
-        try {
-            val sessionId = exoPlayer.audioSessionId
-            if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId != 0) {
-                if (loudnessEnhancer == null && ultraBoostActive) {
-                    loudnessEnhancer = LoudnessEnhancer(sessionId)
-                }
-                loudnessEnhancer?.apply {
-                    setTargetGain(if (ultraBoostActive) 700 else 0)
-                    enabled = ultraBoostActive
-                }
-            }
-        } catch (e: Exception) {
-            Log.w("SanFlixPlayer", "LoudnessEnhancer notice: ${e.message}")
-        }
-
+    // Rule B: Real-time Ultra Boost HDR visual filter on PlayerView
+    LaunchedEffect(controller.ultraBoostActive, playerViewRef) {
         playerViewRef?.let { pv ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (ultraBoostActive) {
+                if (controller.ultraBoostActive) {
                     val saturationMatrix = ColorMatrix().apply { setSaturation(1.30f) }
                     val contrast = 1.15f
                     val translate = (-0.5f * contrast + 0.5f) * 255f
@@ -414,72 +315,6 @@ fun VideoPlayerScreen(
         }
     }
 
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
-                    playbackError = null
-                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                isBuffering = false
-                isPlaying = false
-                Log.w("SanFlixPlayer", "Playback error [${error.errorCodeName}]: ${error.message}")
-                playbackError = when (error.errorCode) {
-                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                        "Stream server unreachable or timed out (${error.errorCodeName})"
-                    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-                        "Broadcaster CDN blocked or geo-restricted this feed (${error.errorCodeName})"
-                    else -> "Unable to play stream (${error.errorCodeName})"
-                }
-            }
-
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (ultraBoostActive && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
-                    try {
-                        loudnessEnhancer?.release()
-                        loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
-                            setTargetGain(700)
-                            enabled = true
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-        }
-        exoPlayer.addListener(listener)
-        onDispose {
-            if (!request.liveStream && exoPlayer.duration > 0L) {
-                onSaveProgress(exoPlayer.currentPosition, exoPlayer.duration)
-            }
-            exoPlayer.removeListener(listener)
-            try {
-                loudnessEnhancer?.release()
-            } catch (_: Exception) {
-            }
-            loudnessEnhancer = null
-            exoPlayer.release()
-        }
-    }
-
-    LaunchedEffect(exoPlayer) {
-        while (true) {
-            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            if (exoPlayer.duration > 0L) {
-                durationMs = exoPlayer.duration
-            }
-            delay(1000L)
-        }
-    }
-
     LaunchedEffect(hudLabel) {
         if (hudLabel != null) {
             delay(1100L)
@@ -493,32 +328,33 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto-hide player controls after 4.5s during playback for clean full-screen viewing
-    LaunchedEffect(controlsVisible, isPlaying, activeSheet, isLocked) {
-        if (controlsVisible && isPlaying && activeSheet == PlayerSheetType.NONE && !isLocked) {
+    // Auto-hide player controls after 4.5s during video playback
+    LaunchedEffect(controlsVisible, controller.isPlaying, activeSheet, isLocked, controller.isAudioOnlyMode) {
+        if (controlsVisible && controller.isPlaying && activeSheet == PlayerSheetType.NONE && !isLocked && !controller.isAudioOnlyMode) {
             delay(4_500L)
             controlsVisible = false
         }
     }
 
-    // Rule B (Per-Movie Ultra Boost HDR): prompts 1 Unity Rewarded Ad for this specific movie
     val onUltraBoostClicked: () -> Unit = {
         when {
-            ultraBoostActive -> {
-                ultraBoostActive = false
+            controller.ultraBoostActive -> {
+                controller.setUltraBoost(false)
                 Toast.makeText(context, "Ultra Boost HDR Paused", Toast.LENGTH_SHORT).show()
             }
             isUltraBoostUnlockedForMovie -> {
-                ultraBoostActive = true
+                controller.setUltraBoost(true)
                 Toast.makeText(context, "Ultra Boost HDR Enabled", Toast.LENGTH_SHORT).show()
             }
             else -> {
                 adNoticeMessage = null
-                exoPlayer.pause()
+                controller.pause()
                 activeSheet = PlayerSheetType.ULTRA_BOOST_UNLOCK
             }
         }
     }
+
+    val exoPlayer = controller.exoPlayer
 
     Box(
         modifier = Modifier
@@ -526,613 +362,701 @@ fun VideoPlayerScreen(
             .background(Color.Black)
             .testTag("video_player_screen")
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = resizeModeOption.exoResizeMode
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    playerViewRef = this
-                }
-            },
-            update = { view ->
-                if (view.player !== exoPlayer) {
-                    view.player = exoPlayer
-                }
-                if (view.resizeMode != resizeModeOption.exoResizeMode) {
-                    view.resizeMode = resizeModeOption.exoResizeMode
-                }
-                if (playerViewRef !== view) {
-                    playerViewRef = view
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        if (ultraBoostActive && !isInPipMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            listOf(Color.Transparent, PlayerCrimson.copy(alpha = 0.08f))
-                        )
-                    )
+        if (controller.isAudioOnlyMode && !isInPipMode) {
+            AudioOnlyPlayerOverlay(
+                request = request,
+                controller = controller,
+                onSwitchToVideo = { controller.setAudioOnlyMode(false) },
+                onOpenSleepTimer = { activeSheet = PlayerSheetType.SLEEP_TIMER },
+                onOpenCast = { activeSheet = PlayerSheetType.CAST },
+                onEnterInAppMiniPlayer = enterInAppPipCleanly,
+                onExitPlayer = exitPlayer
             )
-        }
+        } else {
+            if (exoPlayer != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = false
+                            resizeMode = controller.resizeMode.exoResizeMode
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            playerViewRef = this
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== exoPlayer) {
+                            view.player = exoPlayer
+                        }
+                        if (view.resizeMode != controller.resizeMode.exoResizeMode) {
+                            view.resizeMode = controller.resizeMode.exoResizeMode
+                        }
+                        if (playerViewRef !== view) {
+                            playerViewRef = view
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
-        // Gesture Detection Layer
-        if (!isInPipMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(isLocked) {
-                        detectTapGestures(
-                            onTap = { controlsVisible = !controlsVisible },
-                            onDoubleTap = { offset ->
-                                if (!isLocked && !request.liveStream) {
-                                    val isLeft = offset.x < size.width / 2f
-                                    val delta = if (isLeft) -10_000L else 10_000L
-                                    val target = (exoPlayer.currentPosition + delta).coerceIn(
-                                        0L,
-                                        exoPlayer.duration.coerceAtLeast(0L)
-                                    )
-                                    exoPlayer.seekTo(target)
-                                    seekFeedbackText = if (isLeft) "⏪ -10s" else "+10s ⏩"
+            if (controller.ultraBoostActive && !isInPipMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Color.Transparent, PlayerCrimson.copy(alpha = 0.08f))
+                            )
+                        )
+                )
+            }
+
+            // Gesture Detection Layer
+            if (!isInPipMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(isLocked) {
+                            detectTapGestures(
+                                onTap = { controlsVisible = !controlsVisible },
+                                onDoubleTap = { offset ->
+                                    if (!isLocked && !request.liveStream) {
+                                        val isLeft = offset.x < size.width / 2f
+                                        controller.seekBy(if (isLeft) -10_000L else 10_000L)
+                                        seekFeedbackText = if (isLeft) "⏪ -10s" else "+10s ⏩"
+                                    }
+                                }
+                            )
+                        }
+                        .pointerInput(isLocked) {
+                            detectVerticalDragGestures { change, dragAmount ->
+                                if (isLocked) return@detectVerticalDragGestures
+                                val isLeftHalf = change.position.x < size.width / 2f
+                                val deltaFraction = (-dragAmount / size.height.coerceAtLeast(1)) * 1.4f
+                                if (isLeftHalf) {
+                                    brightnessLevel = (brightnessLevel + deltaFraction).coerceIn(0.05f, 1.0f)
+                                    activity?.window?.let { win ->
+                                        val lp = win.attributes
+                                        lp.screenBrightness = brightnessLevel
+                                        win.attributes = lp
+                                    }
+                                    hudLabel = "Brightness ${(brightnessLevel * 100).toInt()}%"
+                                } else {
+                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    val currentFrac = curVol.toFloat() / maxVol.toFloat()
+                                    val nextFrac = (currentFrac + deltaFraction).coerceIn(0f, 1f)
+                                    val nextVol = (nextFrac * maxVol).toInt().coerceIn(0, maxVol)
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                    hudLabel = "Volume ${(nextFrac * 100).toInt()}%"
                                 }
                             }
+                        }
+                )
+            }
+
+            if (controller.playbackError != null) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = PlayerSheetBg.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, PlayerCrimson.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 28.dp)
+                        .testTag("player_error_overlay")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = if (request.liveStream) "Live Stream Interrupted" else "Playback Error",
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp,
+                            color = Color.White
                         )
-                    }
-                    .pointerInput(isLocked) {
-                        detectVerticalDragGestures { change, dragAmount ->
-                            if (isLocked) return@detectVerticalDragGestures
-                            val isLeftHalf = change.position.x < size.width / 2f
-                            val deltaFraction = (-dragAmount / size.height.coerceAtLeast(1)) * 1.4f
-                            if (isLeftHalf) {
-                                brightnessLevel = (brightnessLevel + deltaFraction).coerceIn(0.05f, 1.0f)
-                                activity?.window?.let { win ->
-                                    val lp = win.attributes
-                                    lp.screenBrightness = brightnessLevel
-                                    win.attributes = lp
-                                }
-                                hudLabel = "Brightness ${(brightnessLevel * 100).toInt()}%"
-                            } else {
-                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                val currentFrac = curVol.toFloat() / maxVol.toFloat()
-                                val nextFrac = (currentFrac + deltaFraction).coerceIn(0f, 1f)
-                                val nextVol = (nextFrac * maxVol).toInt().coerceIn(0, maxVol)
-                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
-                                hudLabel = "Volume ${(nextFrac * 100).toInt()}%"
+                        Text(
+                            text = controller.playbackError.orEmpty(),
+                            fontSize = 12.sp,
+                            color = Color(0xFFD4D4D8),
+                            textAlign = TextAlign.Center
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = exitPlayer,
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                            ) {
+                                Text("Back", color = Color.White)
+                            }
+                            Button(
+                                onClick = { controller.retryCurrentStream() },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PlayerCrimson,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier.testTag("player_retry_button")
+                            ) {
+                                Text("Retry Stream", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
-            )
-        }
-
-        if (playbackError != null) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = PlayerSheetBg.copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, PlayerCrimson.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 28.dp)
-                    .testTag("player_error_overlay")
-            ) {
+                }
+            } else if (controller.isBuffering || waitingForDailyAd) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = if (request.liveStream) "Live Stream Interrupted" else "Playback Error",
-                        fontFamily = OutfitFontFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 17.sp,
-                        color = Color.White
+                    CircularProgressIndicator(
+                        color = PlayerCrimson,
+                        modifier = Modifier.size(46.dp)
                     )
-                    Text(
-                        text = playbackError.orEmpty(),
-                        fontSize = 12.sp,
-                        color = Color(0xFFD4D4D8),
-                        textAlign = TextAlign.Center
-                    )
+                    if (waitingForDailyAd) {
+                        Text(
+                            text = "Loading daily sponsor preview...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = hudLabel != null && !isInPipMode,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 74.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black.copy(alpha = 0.78f),
+                    border = BorderStroke(1.dp, PlayerCrimson.copy(alpha = 0.55f))
+                ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedButton(
-                            onClick = exitPlayer,
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
-                        ) {
-                            Text("Back", color = Color.White)
-                        }
-                        Button(
-                            onClick = {
-                                playbackError = null
-                                isBuffering = true
-                                retryCounter += 1
+                        Icon(
+                            imageVector = when {
+                                hudLabel?.startsWith("Brightness") == true -> Icons.Filled.Brightness6
+                                hudLabel?.startsWith("Screen") == true -> Icons.Filled.AspectRatio
+                                hudLabel?.startsWith("Orientation") == true -> Icons.Filled.ScreenRotation
+                                else -> Icons.AutoMirrored.Filled.VolumeUp
                             },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = PlayerCrimson,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier.testTag("player_retry_button")
-                        ) {
-                            Text("Retry Stream", fontWeight = FontWeight.Bold)
-                        }
+                            contentDescription = null,
+                            tint = PlayerCrimson,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = hudLabel ?: "",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White
+                        )
                     }
                 }
             }
-        } else if (isBuffering || waitingForDailyAd) {
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                CircularProgressIndicator(
-                    color = PlayerCrimson,
-                    modifier = Modifier.size(46.dp)
-                )
-                if (waitingForDailyAd) {
-                    Text(
-                        text = "Loading daily sponsor preview...",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.78f)
-                    )
-                }
-            }
-        }
 
-        AnimatedVisibility(
-            visible = hudLabel != null && !isInPipMode,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 74.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color.Black.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, PlayerCrimson.copy(alpha = 0.55f))
+            AnimatedVisibility(
+                visible = seekFeedbackText != null && !isInPipMode,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.78f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
                 ) {
-                    Icon(
-                        imageVector = when {
-                            hudLabel?.startsWith("Brightness") == true -> Icons.Filled.Brightness6
-                            hudLabel?.startsWith("Screen") == true -> Icons.Filled.AspectRatio
-                            hudLabel?.startsWith("Orientation") == true -> Icons.Filled.ScreenRotation
-                            else -> Icons.AutoMirrored.Filled.VolumeUp
-                        },
-                        contentDescription = null,
-                        tint = PlayerCrimson,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = hudLabel ?: "",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White
+                        text = seekFeedbackText ?: "",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                     )
                 }
             }
-        }
 
-        AnimatedVisibility(
-            visible = seekFeedbackText != null && !isInPipMode,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
-            ) {
-                Text(
-                    text = seekFeedbackText ?: "",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                )
-            }
-        }
-
-        if (isLocked && controlsVisible && !isInPipMode) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(20.dp)
-                    .clickable { isLocked = false }
-                    .testTag("player_unlock_button"),
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.8f),
-                border = BorderStroke(1.dp, PlayerCrimson)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = "Unlock player controls",
-                        tint = PlayerCrimson,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Tap to Unlock", style = MaterialTheme.typography.labelLarge, color = Color.White)
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = controlsVisible && !isLocked && !isInPipMode,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.80f),
-                                Color.Black.copy(alpha = 0.18f),
-                                Color.Black.copy(alpha = 0.86f)
-                            )
-                        )
-                    )
-            ) {
-                // TOP BAR
-                Row(
+            if (isLocked && controlsVisible && !isInPipMode) {
+                Surface(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .align(Alignment.TopCenter),
-                    verticalAlignment = Alignment.CenterVertically
+                        .align(Alignment.CenterStart)
+                        .padding(20.dp)
+                        .clickable { isLocked = false }
+                        .testTag("player_unlock_button"),
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.8f),
+                    border = BorderStroke(1.dp, PlayerCrimson)
                 ) {
-                    IconButton(
-                        onClick = exitPlayer,
-                        modifier = Modifier.testTag("player_back_button")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Exit player",
-                            tint = Color.White
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "Unlock player controls",
+                            tint = PlayerCrimson,
+                            modifier = Modifier.size(18.dp)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Tap to Unlock", style = MaterialTheme.typography.labelLarge, color = Color.White)
                     }
+                }
+            }
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = request.title,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+            AnimatedVisibility(
+                visible = controlsVisible && !isLocked && !isInPipMode,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Black.copy(alpha = 0.82f),
+                                    Color.Black.copy(alpha = 0.16f),
+                                    Color.Black.copy(alpha = 0.88f)
+                                )
                             )
-                            if (request.liveStream) {
-                                LiveDotBadge()
-                            }
-                        }
-                        if (request.subtitle.isNotBlank()) {
-                            Text(
-                                text = request.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (ultraBoostActive) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color.Transparent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(PlayerCrimson, PlayerCrimsonBright)
-                                        )
-                                    )
-                                    .testTag("ultra_boost_active_badge")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "ULTRA BOOST HDR ACTIVE",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.ExtraBold,
-                                            letterSpacing = 0.8.sp
-                                        ),
-                                        color = Color.White
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    IconButton(
-                        onClick = toggleOrientation,
-                        modifier = Modifier.testTag("player_rotate_top_button")
+                        )
+                ) {
+                    // TOP BAR: Back, Title/Badges, Cast, Audio Mode, Sleep Timer, PiP (In-App + System), Rotate, Lock
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .align(Alignment.TopCenter),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.ScreenRotation,
-                            contentDescription = if (isLandscape) "Switch to Vertical Portrait" else "Switch to Horizontal Full Screen",
-                            tint = Color.White
-                        )
-                    }
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
                         IconButton(
-                            onClick = {
-                                try {
-                                    val params = PictureInPictureParams.Builder()
-                                        .setAspectRatio(Rational(16, 9))
-                                        .build()
-                                    activity.enterPictureInPictureMode(params)
-                                } catch (_: Exception) {
-                                    Toast.makeText(context, "PiP unavailable on this device", Toast.LENGTH_SHORT).show()
+                            onClick = exitPlayer,
+                            modifier = Modifier.testTag("player_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Exit player",
+                                tint = Color.White
+                            )
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = request.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (request.liveStream) {
+                                    LiveDotBadge()
                                 }
-                            },
+                            }
+                            if (request.subtitle.isNotBlank()) {
+                                Text(
+                                    text = request.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 3.dp)
+                            ) {
+                                if (controller.ultraBoostActive) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color.Transparent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(PlayerCrimson, PlayerCrimsonBright)
+                                                )
+                                            )
+                                            .testTag("ultra_boost_active_badge")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = "ULTRA BOOST",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 9.sp
+                                                ),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                                if (controller.isSleepTimerActive) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = PlayerAmber.copy(alpha = 0.22f),
+                                        border = BorderStroke(1.dp, PlayerAmber.copy(alpha = 0.65f)),
+                                        modifier = Modifier.clickable { activeSheet = PlayerSheetType.SLEEP_TIMER }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Bedtime,
+                                                contentDescription = null,
+                                                tint = PlayerAmber,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = controller.formattedSleepTimer(),
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp
+                                                ),
+                                                color = PlayerAmber
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Cast to TV button
+                        IconButton(
+                            onClick = { activeSheet = PlayerSheetType.CAST },
+                            modifier = Modifier.testTag("player_cast_top_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Cast,
+                                contentDescription = "Cast to TV",
+                                tint = Color.White
+                            )
+                        }
+
+                        // Audio Mode (Screen-off / Background Audio) button
+                        IconButton(
+                            onClick = { controller.setAudioOnlyMode(true) },
+                            modifier = Modifier.testTag("player_audio_mode_top_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Headphones,
+                                contentDescription = "Audio Only Background Mode",
+                                tint = Color.White
+                            )
+                        }
+
+                        // Night Sleep Timer button
+                        IconButton(
+                            onClick = { activeSheet = PlayerSheetType.SLEEP_TIMER },
+                            modifier = Modifier.testTag("player_sleep_timer_top_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Bedtime,
+                                contentDescription = "Night Sleep Timer",
+                                tint = if (controller.isSleepTimerActive) PlayerAmber else Color.White
+                            )
+                        }
+
+                        // Dual PiP button (In-App Floating PiP + Phone Home Screen PiP)
+                        IconButton(
+                            onClick = { activeSheet = PlayerSheetType.PIP_CHOICE },
                             modifier = Modifier.testTag("player_pip_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PictureInPictureAlt,
-                                contentDescription = "Picture in Picture mode",
+                                contentDescription = "Picture in Picture options",
+                                tint = Color.White
+                            )
+                        }
+
+                        IconButton(
+                            onClick = toggleOrientation,
+                            modifier = Modifier.testTag("player_rotate_top_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ScreenRotation,
+                                contentDescription = if (isLandscape) "Switch to Vertical" else "Switch to Horizontal",
+                                tint = Color.White
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { isLocked = true },
+                            modifier = Modifier.testTag("player_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LockOpen,
+                                contentDescription = "Lock screen controls",
                                 tint = Color.White
                             )
                         }
                     }
 
-                    IconButton(
-                        onClick = { isLocked = true },
-                        modifier = Modifier.testTag("player_lock_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.LockOpen,
-                            contentDescription = "Lock screen controls",
-                            tint = Color.White
-                        )
-                    }
-                }
-
-                // CENTER CONTROLS
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(28.dp)
-                ) {
-                    if (!request.liveStream) {
-                        IconButton(
-                            onClick = {
-                                val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                                exoPlayer.seekTo(target)
-                            },
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.48f))
-                                .testTag("player_replay_10s_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Replay10,
-                                contentDescription = "Rewind 10 seconds",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                        },
-                        modifier = Modifier
-                            .size(68.dp)
-                            .clip(CircleShape)
-                            .background(PlayerCrimson)
-                            .testTag("player_play_pause_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(38.dp)
-                        )
-                    }
-
-                    if (!request.liveStream) {
-                        IconButton(
-                            onClick = {
-                                val maxDur = exoPlayer.duration.coerceAtLeast(0L)
-                                val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
-                                exoPlayer.seekTo(target)
-                            },
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.48f))
-                                .testTag("player_forward_10s_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Forward10,
-                                contentDescription = "Forward 10 seconds",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    }
-                }
-
-                // BOTTOM BAR
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (!request.liveStream && durationMs > 0L) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = formatMillis(currentPositionMs),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                            Slider(
-                                value = currentPositionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                                onValueChange = { pos ->
-                                    currentPositionMs = pos.toLong()
-                                    exoPlayer.seekTo(pos.toLong())
-                                },
-                                valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = PlayerCrimson,
-                                    activeTrackColor = PlayerCrimson,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 8.dp)
-                            )
-                            Text(
-                                text = formatMillis(durationMs),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
-                    }
-
+                    // CENTER PLAY / PAUSE / SEEK CONTROLS
                     Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(28.dp)
+                    ) {
+                        if (!request.liveStream) {
+                            IconButton(
+                                onClick = { controller.seekBy(-10_000L) },
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.48f))
+                                    .testTag("player_replay_10s_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Replay10,
+                                    contentDescription = "Rewind 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { controller.togglePlayPause() },
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(PlayerCrimson)
+                                .testTag("player_play_pause_button")
+                        ) {
+                            Icon(
+                                imageVector = if (controller.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (controller.isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+
+                        if (!request.liveStream) {
+                            IconButton(
+                                onClick = { controller.seekBy(10_000L) },
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.48f))
+                                    .testTag("player_forward_10s_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Forward10,
+                                    contentDescription = "Forward 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // BOTTOM CONTROLS BAR
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Glowing Crimson "✨ Ultra Boost HDR" Button (Rule B)
-                        Surface(
-                            modifier = Modifier
-                                .shadow(
-                                    elevation = 14.dp,
-                                    shape = RoundedCornerShape(14.dp),
-                                    ambientColor = PlayerCrimson.copy(alpha = 0.7f),
-                                    spotColor = PlayerCrimson.copy(alpha = 0.75f)
-                                )
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(onClick = onUltraBoostClicked)
-                                .testTag("player_ultra_boost_hdr_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (ultraBoostActive) PlayerCrimson else PlayerCrimson.copy(alpha = 0.22f),
-                            border = BorderStroke(
-                                1.2.dp,
-                                if (ultraBoostActive) Color.White.copy(alpha = 0.85f) else PlayerCrimsonBright
-                            )
-                        ) {
+                        if (!request.liveStream && controller.durationMs > 0L) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (ultraBoostActive) "✨ Ultra Boost ON" else "✨ Ultra Boost HDR",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                    text = formatMillis(controller.currentPositionMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                                Slider(
+                                    value = controller.currentPositionMs.toFloat()
+                                        .coerceIn(0f, controller.durationMs.toFloat()),
+                                    onValueChange = { pos -> controller.seekTo(pos.toLong()) },
+                                    valueRange = 0f..controller.durationMs.toFloat().coerceAtLeast(1f),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = PlayerCrimson,
+                                        activeTrackColor = PlayerCrimson,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 8.dp)
+                                )
+                                Text(
+                                    text = formatMillis(controller.durationMs),
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = Color.White
                                 )
                             }
                         }
 
-                        // Fit / Full Zoom / Stretch Screen Mode Cycle Chip (Live TV + Movies + Series)
-                        PlayerControlChip(
-                            icon = Icons.Filled.FitScreen,
-                            label = resizeModeOption.shortLabel,
-                            highlighted = resizeModeOption != PlayerResizeMode.FIT,
-                            onClick = cycleResizeMode,
-                            tag = "player_resize_mode_button"
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Glowing Crimson "✨ Ultra Boost HDR" Button (Rule B)
+                            Surface(
+                                modifier = Modifier
+                                    .shadow(
+                                        elevation = 14.dp,
+                                        shape = RoundedCornerShape(14.dp),
+                                        ambientColor = PlayerCrimson.copy(alpha = 0.7f),
+                                        spotColor = PlayerCrimson.copy(alpha = 0.75f)
+                                    )
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onUltraBoostClicked)
+                                    .testTag("player_ultra_boost_hdr_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (controller.ultraBoostActive) PlayerCrimson else PlayerCrimson.copy(alpha = 0.22f),
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    if (controller.ultraBoostActive) Color.White.copy(alpha = 0.85f) else PlayerCrimsonBright
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (controller.ultraBoostActive) "✨ Ultra Boost ON" else "✨ Ultra Boost HDR",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = Color.White
+                                    )
+                                }
+                            }
 
-                        // Full Screen (Horizontal Landscape) / Vertical (Portrait) Toggle Chip
-                        PlayerControlChip(
-                            icon = if (isLandscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                            label = if (isLandscape) "Vertical" else "Full Screen",
-                            highlighted = isLandscape,
-                            onClick = toggleOrientation,
-                            tag = "player_fullscreen_toggle_button"
-                        )
-
-                        // Screen Options Sheet (Fit / Zoom / Stretch + Horizontal / Vertical / Auto)
-                        PlayerControlChip(
-                            icon = Icons.Filled.AspectRatio,
-                            label = "Screen",
-                            onClick = { activeSheet = PlayerSheetType.SCREEN_MODE },
-                            tag = "player_screen_sheet_button"
-                        )
-
-                        PlayerControlChip(
-                            icon = Icons.Filled.HighQuality,
-                            label = when (selectedQuality) {
-                                VideoQualityOption.AUTO -> "Auto"
-                                VideoQualityOption.P1080 -> "1080p"
-                                VideoQualityOption.P720 -> "720p"
-                                VideoQualityOption.P480 -> "480p"
-                            },
-                            onClick = { activeSheet = PlayerSheetType.QUALITY },
-                            tag = "player_quality_button"
-                        )
-                        PlayerControlChip(
-                            icon = Icons.Filled.ClosedCaption,
-                            label = "Audio/CC",
-                            onClick = { activeSheet = PlayerSheetType.TRACKS },
-                            tag = "player_tracks_button"
-                        )
-                        if (!request.liveStream) {
+                            // Direct In-App Floating PiP Chip
                             PlayerControlChip(
-                                icon = Icons.Filled.Speed,
-                                label = "${playbackSpeed}x",
-                                onClick = { activeSheet = PlayerSheetType.SPEED },
-                                tag = "player_speed_button"
+                                icon = Icons.Filled.PictureInPictureAlt,
+                                label = "In-App PiP",
+                                onClick = enterInAppPipCleanly,
+                                tag = "player_in_app_pip_chip"
                             )
-                        }
-                    }
 
-                    Text(
-                        text = if (request.liveStream) {
-                            "Swipe Left: Brightness • Swipe Right: Volume • Tap Full Screen / Fit to adjust view"
-                        } else {
-                            "Swipe Left: Brightness • Swipe Right: Volume • Double-Tap: ±10s • Tap Full Screen / Fit"
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = Color.White.copy(alpha = 0.55f)
-                    )
+                            // Audio Mode (Screen-Off Background Play) Chip
+                            PlayerControlChip(
+                                icon = Icons.Filled.Headphones,
+                                label = "Audio Mode",
+                                highlighted = controller.isAudioOnlyMode,
+                                onClick = { controller.setAudioOnlyMode(true) },
+                                tag = "player_audio_mode_chip"
+                            )
+
+                            // Night Sleep Timer Chip
+                            PlayerControlChip(
+                                icon = Icons.Filled.Bedtime,
+                                label = if (controller.isSleepTimerActive) controller.formattedSleepTimer() else "Sleep Timer",
+                                highlighted = controller.isSleepTimerActive,
+                                onClick = { activeSheet = PlayerSheetType.SLEEP_TIMER },
+                                tag = "player_sleep_timer_chip"
+                            )
+
+                            // Cast to TV Chip
+                            PlayerControlChip(
+                                icon = Icons.Filled.Cast,
+                                label = "Cast",
+                                onClick = { activeSheet = PlayerSheetType.CAST },
+                                tag = "player_cast_chip"
+                            )
+
+                            // Fit / Full Zoom / Stretch Screen Mode Cycle Chip
+                            PlayerControlChip(
+                                icon = Icons.Filled.FitScreen,
+                                label = controller.resizeMode.shortLabel,
+                                highlighted = controller.resizeMode != PlayerResizeMode.FIT,
+                                onClick = cycleResizeMode,
+                                tag = "player_resize_mode_button"
+                            )
+
+                            // Full Screen (Horizontal Landscape) / Vertical (Portrait) Toggle Chip
+                            PlayerControlChip(
+                                icon = if (isLandscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                label = if (isLandscape) "Vertical" else "Full Screen",
+                                highlighted = isLandscape,
+                                onClick = toggleOrientation,
+                                tag = "player_fullscreen_toggle_button"
+                            )
+
+                            PlayerControlChip(
+                                icon = Icons.Filled.AspectRatio,
+                                label = "Screen",
+                                onClick = { activeSheet = PlayerSheetType.SCREEN_MODE },
+                                tag = "player_screen_sheet_button"
+                            )
+
+                            PlayerControlChip(
+                                icon = Icons.Filled.HighQuality,
+                                label = when (controller.selectedQuality) {
+                                    VideoQualityOption.AUTO -> "Auto"
+                                    VideoQualityOption.P1080 -> "1080p"
+                                    VideoQualityOption.P720 -> "720p"
+                                    VideoQualityOption.P480 -> "480p"
+                                },
+                                onClick = { activeSheet = PlayerSheetType.QUALITY },
+                                tag = "player_quality_button"
+                            )
+
+                            PlayerControlChip(
+                                icon = Icons.Filled.ClosedCaption,
+                                label = "Audio/CC",
+                                onClick = { activeSheet = PlayerSheetType.TRACKS },
+                                tag = "player_tracks_button"
+                            )
+
+                            if (!request.liveStream) {
+                                PlayerControlChip(
+                                    icon = Icons.Filled.Speed,
+                                    label = "${controller.playbackSpeed}x",
+                                    onClick = { activeSheet = PlayerSheetType.SPEED },
+                                    tag = "player_speed_button"
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Swipe Left: Brightness • Swipe Right: Volume • In-App PiP, Cast, Sleep Timer & Audio Mode ready",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = Color.White.copy(alpha = 0.55f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -1141,13 +1065,44 @@ fun VideoPlayerScreen(
     if (activeSheet != PlayerSheetType.NONE) {
         ModalBottomSheet(
             onDismissRequest = {
+                val wasUltraBoost = activeSheet == PlayerSheetType.ULTRA_BOOST_UNLOCK
                 activeSheet = PlayerSheetType.NONE
-                if (!exoPlayer.isPlaying) exoPlayer.play()
+                if (wasUltraBoost && !controller.isPlaying) {
+                    controller.play()
+                }
             },
             containerColor = PlayerSheetBg,
             contentColor = Color.White
         ) {
             when (activeSheet) {
+                PlayerSheetType.CAST -> {
+                    PlayerCastSheetContent(
+                        request = request,
+                        onDismiss = { activeSheet = PlayerSheetType.NONE }
+                    )
+                }
+
+                PlayerSheetType.SLEEP_TIMER -> {
+                    PlayerSleepTimerSheetContent(
+                        controller = controller,
+                        onDismiss = { activeSheet = PlayerSheetType.NONE }
+                    )
+                }
+
+                PlayerSheetType.PIP_CHOICE -> {
+                    PlayerPipChoiceSheetContent(
+                        supportsSystemPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null,
+                        onSelectInAppPip = {
+                            activeSheet = PlayerSheetType.NONE
+                            enterInAppPipCleanly()
+                        },
+                        onSelectSystemPip = {
+                            activeSheet = PlayerSheetType.NONE
+                            launchSystemHomePip()
+                        }
+                    )
+                }
+
                 PlayerSheetType.QUALITY -> {
                     Column(
                         modifier = Modifier
@@ -1155,23 +1110,14 @@ fun VideoPlayerScreen(
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Video Quality",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White
-                        )
+                        Text("Video Quality", style = MaterialTheme.typography.titleLarge, color = Color.White)
                         VideoQualityOption.entries.forEach { option ->
-                            val isSelected = option == selectedQuality
+                            val isSelected = option == controller.selectedQuality
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        selectedQuality = option
-                                        val params: TrackSelectionParameters = exoPlayer.trackSelectionParameters
-                                            .buildUpon()
-                                            .setMaxVideoSize(option.maxWidth, option.maxHeight)
-                                            .build()
-                                        exoPlayer.trackSelectionParameters = params
+                                        controller.setQuality(option)
                                         activeSheet = PlayerSheetType.NONE
                                     },
                                 shape = RoundedCornerShape(12.dp),
@@ -1205,19 +1151,14 @@ fun VideoPlayerScreen(
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Playback Speed",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White
-                        )
+                        Text("Playback Speed", style = MaterialTheme.typography.titleLarge, color = Color.White)
                         speeds.forEach { speed ->
-                            val isSelected = speed == playbackSpeed
+                            val isSelected = speed == controller.playbackSpeed
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        playbackSpeed = speed
-                                        exoPlayer.setPlaybackSpeed(speed)
+                                        controller.setSpeed(speed)
                                         activeSheet = PlayerSheetType.NONE
                                     },
                                 shape = RoundedCornerShape(12.dp),
@@ -1243,11 +1184,12 @@ fun VideoPlayerScreen(
                 }
 
                 PlayerSheetType.TRACKS -> {
-                    val audioTracks = remember(exoPlayer.currentTracks) {
-                        val discovered = exoPlayer.currentTracks.groups
-                            .filter { it.type == C.TRACK_TYPE_AUDIO }
-                            .mapNotNull { it.getTrackFormat(0).language?.uppercase(Locale.US) }
-                            .distinct()
+                    val audioTracks = remember(exoPlayer?.currentTracks) {
+                        val discovered = exoPlayer?.currentTracks?.groups
+                            ?.filter { it.type == C.TRACK_TYPE_AUDIO }
+                            ?.mapNotNull { it.getTrackFormat(0).language?.uppercase(Locale.US) }
+                            ?.distinct()
+                            .orEmpty()
                         (listOf("Original (Auto)", "Hindi", "English") + discovered).distinct()
                     }
                     val subtitleTracks = listOf("Off", "English CC", "Hindi Subtitles")
@@ -1257,31 +1199,19 @@ fun VideoPlayerScreen(
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Audio & Subtitles",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "Audio Track",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = PlayerCrimsonBright
-                        )
+                        Text("Audio & Subtitles", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                        Text("Audio Track", style = MaterialTheme.typography.labelLarge, color = PlayerCrimsonBright)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             audioTracks.take(4).forEach { track ->
-                                val chosen = track == selectedAudioTrack
+                                val chosen = track == controller.selectedAudioTrack
                                 Surface(
                                     modifier = Modifier.clickable {
-                                        selectedAudioTrack = track
                                         val lang = when (track) {
                                             "Hindi" -> "hi"
                                             "English" -> "en"
                                             else -> null
                                         }
-                                        val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                                        if (lang != null) builder.setPreferredAudioLanguage(lang)
-                                        else builder.setPreferredAudioLanguages()
-                                        exoPlayer.trackSelectionParameters = builder.build()
+                                        controller.setAudioLanguage(track, lang)
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (chosen) PlayerCrimson else Color.White.copy(alpha = 0.08f)
@@ -1295,25 +1225,18 @@ fun VideoPlayerScreen(
                                 }
                             }
                         }
-                        Text(
-                            text = "Subtitles",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = PlayerCrimsonBright
-                        )
+                        Text("Subtitles", style = MaterialTheme.typography.labelLarge, color = PlayerCrimsonBright)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             subtitleTracks.forEach { sub ->
-                                val chosen = sub == selectedSubtitleTrack
+                                val chosen = sub == controller.selectedSubtitleTrack
                                 Surface(
                                     modifier = Modifier.clickable {
-                                        selectedSubtitleTrack = sub
-                                        val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                                        if (sub == "Off") {
-                                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                        } else {
-                                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                            builder.setPreferredTextLanguage(if (sub.startsWith("Hindi")) "hi" else "en")
+                                        val lang = when {
+                                            sub == "Off" -> null
+                                            sub.startsWith("Hindi") -> "hi"
+                                            else -> "en"
                                         }
-                                        exoPlayer.trackSelectionParameters = builder.build()
+                                        controller.setSubtitleTrack(sub, lang)
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (chosen) PlayerCrimson else Color.White.copy(alpha = 0.08f)
@@ -1407,9 +1330,9 @@ fun VideoPlayerScreen(
                                     config = adminAdsConfig,
                                     onRewardEarned = {
                                         onUnlockUltraBoostForMovie(request.id)
-                                        ultraBoostActive = true
+                                        controller.setUltraBoost(true)
                                         activeSheet = PlayerSheetType.NONE
-                                        exoPlayer.play()
+                                        controller.play()
                                         Toast.makeText(
                                             context,
                                             "✨ Ultra Boost HDR Unlocked for this movie!",
@@ -1443,7 +1366,7 @@ fun VideoPlayerScreen(
                         OutlinedButton(
                             onClick = {
                                 activeSheet = PlayerSheetType.NONE
-                                exoPlayer.play()
+                                controller.play()
                             },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
@@ -1476,12 +1399,12 @@ fun VideoPlayerScreen(
                             color = Color(0xFFA1A1AA)
                         )
                         PlayerResizeMode.entries.forEach { mode ->
-                            val isSelected = mode == resizeModeOption
+                            val isSelected = mode == controller.resizeMode
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        resizeModeOption = mode
+                                        controller.resizeMode = mode
                                         hudLabel = "Screen: ${mode.title}"
                                         activeSheet = PlayerSheetType.NONE
                                     }

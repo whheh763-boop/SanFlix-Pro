@@ -682,6 +682,12 @@ class SanFlixRepository(
                 )
             }
 
+            val primaryStream = pkg.server1Url.trim()
+                .ifBlank { pkg.downloadHdr.trim() }
+                .ifBlank { pkg.download1080p.trim() }
+                .ifBlank { pkg.download720p.trim() }
+                .ifBlank { pkg.download480p.trim() }
+
             val payload: Map<String, Any> = if (targetCollection == "live_tv") {
                 mapOf(
                     "name" to pkg.title.trim(),
@@ -695,14 +701,14 @@ class SanFlixRepository(
                     "logoUrl" to pkg.posterUrl.trim(),
                     "posterUrl" to pkg.posterUrl.trim(),
                     "bannerUrl" to pkg.bannerUrl.trim(),
-                    "streamUrl" to pkg.server1Url.trim(),
+                    "streamUrl" to primaryStream,
                     "backupStreamUrls" to backupUrls,
                     "isFeatured" to pkg.isFeatured,
                     "is_featured" to pkg.isFeatured,
                     "isLive" to true,
                     "liveNow" to true,
                     "matureRestricted" to (pkg.matureRestricted || pkg.isMatureLive),
-                    "published" to true,
+                    "published" to pkg.published,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             } else {
@@ -729,7 +735,7 @@ class SanFlixRepository(
                     "maturityRating" to if (pkg.matureRestricted) "A 18+" else "U/A 13+",
                     "posterUrl" to pkg.posterUrl.trim(),
                     "bannerUrl" to pkg.bannerUrl.trim(),
-                    "streamUrl" to pkg.server1Url.trim(),
+                    "streamUrl" to primaryStream,
                     "backupStreamUrls" to backupUrls,
                     "trailerYoutubeId" to pkg.trailerYoutubeId.trim(),
                     "download480p" to pkg.download480p.trim(),
@@ -742,7 +748,7 @@ class SanFlixRepository(
                     "isLive" to (pkg.isLive || pkg.isMatureLive),
                     "series" to (targetCollection == "web_series"),
                     "episodes" to serializedEpisodes,
-                    "published" to true,
+                    "published" to pkg.published,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             }
@@ -875,24 +881,34 @@ class SanFlixRepository(
         message: String,
         posterUrl: String,
         targetContentId: String,
-        type: String
+        type: String,
+        seasonNumber: Int = 0,
+        episodeNumber: Int = 0,
+        eventKey: String = "",
+        topic: String = "sanflix_all_users"
     ): Result<Unit> = runFirestoreCatching(OperationType.CREATE, "notifications") { firestore ->
-        val cleanType = type.trim().uppercase().ifBlank { "CONTENT" }
+        val cleanType = type.trim().uppercase().ifBlank { "NEW_MOVIE" }
+        val cleanEventKey = eventKey.trim()
+        val docRef = if (cleanEventKey.isNotBlank()) {
+            firestore.collection("notifications").document(cleanEventKey)
+        } else {
+            firestore.collection("notifications").document()
+        }
         val payload = mapOf(
+            "eventKey" to cleanEventKey.ifBlank { docRef.id },
             "title" to title.trim(),
             "message" to message.trim(),
             "posterUrl" to posterUrl.trim(),
             "targetContentId" to targetContentId.trim(),
             "targetId" to targetContentId.trim(),
+            "seasonNumber" to seasonNumber.coerceAtLeast(0),
+            "episodeNumber" to episodeNumber.coerceAtLeast(0),
             "type" to cleanType,
             "category" to cleanType,
-            "topic" to "sanflix_all_users",
+            "topic" to topic.trim().ifBlank { "sanflix_all_users" },
             "createdAt" to FieldValue.serverTimestamp()
         )
-        firestore.collection("notifications")
-            .document()
-            .set(payload)
-            .await()
+        docRef.set(payload, SetOptions.merge()).await()
     }
 
     suspend fun publishOtaRelease(
@@ -1171,6 +1187,12 @@ class SanFlixRepository(
                 ?: data["targetId"] as? String
                 ?: data["target_id"] as? String
                 ?: data["movie_id"] as? String).orEmpty(),
+            seasonNumber = (data["seasonNumber"] as? Number
+                ?: data["season_number"] as? Number)?.toInt() ?: 0,
+            episodeNumber = (data["episodeNumber"] as? Number
+                ?: data["episode_number"] as? Number)?.toInt() ?: 0,
+            eventKey = (data["eventKey"] as? String
+                ?: data["event_key"] as? String).orEmpty().ifBlank { doc.id },
             createdAt = createdAt
         )
     }
