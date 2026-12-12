@@ -44,17 +44,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import com.example.data.model.AdminContentPackage
 import com.example.data.model.AdminPublishedItem
 import com.example.data.model.EpisodeItem
 import com.example.data.tmdb.StreamValidationResult
 import com.example.data.tmdb.TmdbAutoFillResult
+import com.example.notifications.NotificationTopicManager
 import com.example.ui.screens.HomeAsyncImage
 import com.example.ui.screens.StudioSpringToggle
 import com.example.ui.theme.OutfitFontFamily
@@ -63,16 +70,21 @@ import kotlinx.coroutines.launch
 
 private val QUICK_ADD_TAGS = listOf(
     "Bollywood", "Hollywood", "South Indian", "Tollywood", "Bhojpuri",
-    "Romantic", "Horror", "Action", "Thriller", "Sci-Fi",
+    "TV Show", "Serial", "Romantic", "Horror", "Action", "Thriller", "Sci-Fi",
     "Crime", "Comedy", "Anime", "NETFLIX", "PRIME VIDEO", "Kids"
 )
 
 private val MEDIA_FORMAT_OPTIONS = listOf(
-    "Movie", "Web Series", "Live TV", "Documentary", "Anime Series", "Short Film"
+    "Movie", "Web Series", "TV Show", "TV Serial", "Anime Series", "Live TV", "Documentary", "Short Film"
 )
 
 private val STREAM_TYPE_OPTIONS = listOf(
-    "Auto-Detect (Recommended)", "HLS (.m3u8)", "MP4 Direct", "DASH (.mpd)", "Live Stream"
+    "Auto-Detect (Recommended)",
+    "Direct CDN / MKV / MP4",
+    "Web Embed / Watch Page",
+    "HLS (.m3u8)",
+    "DASH (.mpd)",
+    "Live Stream"
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -91,6 +103,19 @@ internal fun AdminContentInjectorTab(
     onToast: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var hasNotifPermission by remember {
+        mutableStateOf(NotificationTopicManager.hasNotificationPermission(context))
+    }
+    val adminNotifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || NotificationTopicManager.hasNotificationPermission(context)
+        if (hasNotifPermission) {
+            NotificationTopicManager.ensureChannel(context)
+            onToast("Push notifications enabled — uploads will notify immediately")
+        }
+    }
 
     var editDocId by remember { mutableStateOf("") }
     var collection by remember { mutableStateOf("movies") }
@@ -186,46 +211,79 @@ internal fun AdminContentInjectorTab(
         autoPushAlert = pkg.autoPushAlert
     }
 
-    fun buildCurrentPackage(): AdminContentPackage = AdminContentPackage(
-        editDocId = editDocId,
-        collection = collection,
-        title = title.trim(),
-        tmdbId = tmdbId.trim(),
-        synopsis = synopsis.trim(),
-        castCrew = castCrew.trim(),
-        rating = ratingText.toDoubleOrNull()?.coerceIn(1.0, 10.0) ?: 8.5,
-        posterUrl = posterUrl.trim(),
-        bannerUrl = backdropUrl.trim(),
-        matureRestricted = matureRestricted,
-        mediaFormat = mediaFormat,
-        tags = selectedTags,
-        language = language.trim().ifBlank { "Hindi" },
-        releaseYear = releaseYearText.toIntOrNull() ?: 2026,
-        seasonsCount = seasonsText.toIntOrNull()?.coerceAtLeast(1) ?: 1,
-        episodesCount = episodesCountText.toIntOrNull() ?: episodes.size,
-        streamType = streamType,
-        server1Url = server1Url.trim(),
-        server2Url = server2Url.trim(),
-        server3Url = server3Url.trim(),
-        server4Url = server4Url.trim(),
-        directStreamingMode = directStreamingMode,
-        trailerYoutubeId = trailerYoutubeId.trim(),
-        download480p = download480p.trim(),
-        download720p = download720p.trim(),
-        download1080p = download1080p.trim(),
-        downloadHdr = downloadHdr.trim(),
-        isPremium = isPremium,
-        isMatureLive = isMatureLive,
-        isFeatured = isFeatured,
-        isLive = collection == "live_tv" || isMatureLive,
-        autoPushAlert = autoPushAlert,
-        episodes = episodes
-    )
+    fun buildCurrentPackage(): AdminContentPackage {
+        val sanitize = { raw: String ->
+            com.example.player.StreamLinkResolver.sanitizeInputUrl(raw).ifBlank { raw.trim() }
+        }
+        val effectiveCollection = when {
+            isEpisodicMediaFormat(collection, mediaFormat) -> "web_series"
+            mediaFormat.equals("Live TV", ignoreCase = true) -> "live_tv"
+            else -> collection
+        }
+        val cleanedEpisodes = episodes
+            .map { ep ->
+                ep.copy(
+                    season = ep.season.coerceAtLeast(1),
+                    number = ep.number.coerceAtLeast(1),
+                    title = ep.title.trim(),
+                    durationLabel = ep.durationLabel.trim().ifBlank { "42m" },
+                    synopsis = ep.synopsis.trim(),
+                    streamUrl = sanitize(ep.streamUrl),
+                    backupStreamUrl = sanitize(ep.backupStreamUrl),
+                    downloadUrl = sanitize(ep.downloadUrl)
+                )
+            }
+            .sortedWith(compareBy<EpisodeItem> { it.season }.thenBy { it.number })
+        val effectiveSeasons = maxOf(
+            seasonsText.toIntOrNull()?.coerceAtLeast(1) ?: 1,
+            cleanedEpisodes.maxOfOrNull { it.season } ?: 1
+        )
+        return AdminContentPackage(
+            editDocId = editDocId,
+            collection = effectiveCollection,
+            title = title.trim(),
+            tmdbId = tmdbId.trim(),
+            synopsis = synopsis.trim(),
+            castCrew = castCrew.trim(),
+            rating = ratingText.toDoubleOrNull()?.coerceIn(1.0, 10.0) ?: 8.5,
+            posterUrl = posterUrl.trim(),
+            bannerUrl = backdropUrl.trim(),
+            matureRestricted = matureRestricted,
+            mediaFormat = mediaFormat,
+            tags = selectedTags,
+            language = language.trim().ifBlank { "Hindi" },
+            releaseYear = releaseYearText.toIntOrNull() ?: 2026,
+            seasonsCount = effectiveSeasons,
+            episodesCount = maxOf(episodesCountText.toIntOrNull() ?: 0, cleanedEpisodes.size),
+            streamType = streamType,
+            server1Url = sanitize(server1Url),
+            server2Url = sanitize(server2Url),
+            server3Url = sanitize(server3Url),
+            server4Url = sanitize(server4Url),
+            directStreamingMode = directStreamingMode,
+            trailerYoutubeId = trailerYoutubeId.trim(),
+            download480p = sanitize(download480p),
+            download720p = sanitize(download720p),
+            download1080p = sanitize(download1080p),
+            downloadHdr = sanitize(downloadHdr),
+            isPremium = isPremium,
+            isMatureLive = isMatureLive,
+            isFeatured = isFeatured,
+            isLive = effectiveCollection == "live_tv" || isMatureLive,
+            autoPushAlert = autoPushAlert,
+            episodes = cleanedEpisodes
+        )
+    }
 
     fun triggerTestAndPreview(label: String, url: String) {
-        val clean = url.trim()
+        val raw = url.trim()
+        if (raw.isEmpty()) {
+            onToast("Enter a stream, CDN, or embed URL for $label first")
+            return
+        }
+        val clean = com.example.player.StreamLinkResolver.sanitizeInputUrl(raw)
         if (clean.isEmpty()) {
-            onToast("Enter a stream URL for $label first")
+            onToast("Invalid URL — paste an https:// stream, R2/S3 CDN, or watch/embed link")
             return
         }
         previewLabel = label
@@ -378,7 +436,7 @@ internal fun AdminContentInjectorTab(
                 ) {
                     val mediaTypes = listOf(
                         Triple("movies", "Movies", "Movie"),
-                        Triple("web_series", "Web Series", "Web Series"),
+                        Triple("web_series", "Series / TV", "Web Series"),
                         Triple("live_tv", "Live TV", "Live TV")
                     )
                     mediaTypes.forEach { (colKey, label, fmt) ->
@@ -390,7 +448,11 @@ internal fun AdminContentInjectorTab(
                                 .background(if (active) AdminPalette.Crimson else Color.Transparent)
                                 .clickable {
                                     collection = colKey
-                                    mediaFormat = fmt
+                                    mediaFormat = if (colKey == "web_series" && isEpisodicMediaFormat("", mediaFormat)) {
+                                        mediaFormat
+                                    } else {
+                                        fmt
+                                    }
                                 }
                                 .padding(vertical = 9.dp)
                                 .testTag("admin_media_type_$colKey"),
@@ -790,7 +852,14 @@ internal fun AdminContentInjectorTab(
                     label = "Media Format",
                     selectedValue = mediaFormat,
                     options = MEDIA_FORMAT_OPTIONS,
-                    onSelect = { mediaFormat = it },
+                    onSelect = { chosenFormat ->
+                        mediaFormat = chosenFormat
+                        collection = when {
+                            isEpisodicMediaFormat("", chosenFormat) -> "web_series"
+                            chosenFormat.equals("Live TV", ignoreCase = true) -> "live_tv"
+                            else -> "movies"
+                        }
+                    },
                     testTag = "admin_media_format_dropdown"
                 )
 
@@ -969,160 +1038,65 @@ internal fun AdminContentInjectorTab(
                         letterSpacing = 0.8.sp,
                         color = Color(0xFFE5E5E5)
                     )
-                    if (collection == "web_series") {
-                        Surface(
-                            onClick = {
-                                val nextNum = episodes.size + 1
-                                episodes = episodes + EpisodeItem(
-                                    number = nextNum,
-                                    season = seasonsText.toIntOrNull()?.coerceAtLeast(1) ?: 1,
-                                    title = "Episode $nextNum",
-                                    durationLabel = "42m",
-                                    streamUrl = "",
-                                    downloadUrl = ""
-                                )
-                                episodesCountText = episodes.size.toString()
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            color = AdminPalette.Crimson.copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, AdminPalette.Crimson.copy(alpha = 0.55f)),
-                            modifier = Modifier.testTag("admin_add_episode_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Add,
-                                    contentDescription = "Add Episode",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "Add Episode",
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp,
-                                    color = Color.White
-                                )
-                            }
-                        }
-                    }
                 }
 
-                // Web Series Episodes Editor Cards
-                if (collection == "web_series" && episodes.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        episodes.forEachIndexed { idx, ep ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color.Black.copy(alpha = 0.55f),
-                                border = BorderStroke(1.dp, AdminPalette.Border),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "S${ep.season} • EPISODE ${ep.number}",
-                                            fontFamily = PlusJakartaFontFamily,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 10.sp,
-                                            color = AdminPalette.Crimson
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            TestPreviewPillButton(
-                                                onClick = { triggerTestAndPreview("Ep ${ep.number}", ep.streamUrl) }
-                                            )
-                                            Surface(
-                                                onClick = {
-                                                    episodes = episodes.toMutableList().also { it.removeAt(idx) }
-                                                    episodesCountText = episodes.size.toString()
-                                                },
-                                                shape = RoundedCornerShape(7.dp),
-                                                color = Color(0xFFEF4444).copy(alpha = 0.16f)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Delete,
-                                                    contentDescription = "Remove episode",
-                                                    tint = Color(0xFFFCA5A5),
-                                                    modifier = Modifier
-                                                        .padding(5.dp)
-                                                        .size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    AdminInputField(
-                                        value = ep.title,
-                                        onValueChange = { next ->
-                                            episodes = episodes.mapIndexed { i, item ->
-                                                if (i == idx) item.copy(title = next) else item
-                                            }
-                                        },
-                                        placeholder = "Episode ID / Title"
-                                    )
-                                    AdminInputField(
-                                        value = ep.streamUrl,
-                                        onValueChange = { next ->
-                                            episodes = episodes.mapIndexed { i, item ->
-                                                if (i == idx) item.copy(streamUrl = next) else item
-                                            }
-                                        },
-                                        placeholder = "Direct Stream URL (.m3u8 / .mp4)"
-                                    )
-                                    AdminInputField(
-                                        value = ep.downloadUrl,
-                                        onValueChange = { next ->
-                                            episodes = episodes.mapIndexed { i, item ->
-                                                if (i == idx) item.copy(downloadUrl = next) else item
-                                            }
-                                        },
-                                        placeholder = "Optional Direct Download URL"
-                                    )
-                                }
-                            }
+                // Dedicated Seasons, Episodes & Episode Links Manager for Web Series, TV Shows, TV Serials & Anime
+                if (isEpisodicMediaFormat(collection, mediaFormat)) {
+                    AdminEpisodesManagerSection(
+                        mediaFormatLabel = mediaFormat.ifBlank { "Web Series" },
+                        seasonsCount = seasonsText.toIntOrNull()?.coerceAtLeast(1) ?: 1,
+                        episodes = episodes,
+                        onEpisodesChange = { updated ->
+                            episodes = updated
+                            episodesCountText = updated.size.toString()
+                        },
+                        onSeasonsCountChange = { nextSeasons ->
+                            seasonsText = nextSeasons.coerceAtLeast(1).toString()
+                        },
+                        onTestEpisodeUrl = { epLabel, epUrl ->
+                            triggerTestAndPreview(epLabel, epUrl)
                         }
-                    }
+                    )
                 }
 
-                // Multi-Server Inputs with 'Test / Preview' Buttons
+                // Multi-Server Info Banner
+                Text(
+                    text = "Supports Cloudflare R2 / S3 signed CDN (.mkv/.mp4), Google Drive (drive.google.com/file/d/...), HLS (.m3u8), DASH (.mpd), Watch/Embed pages (hdplay4u.tv/watch/...), and <iframe> links with auto-failover.",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 10.5.sp,
+                    color = AdminPalette.TextSecondary
+                )
+
+                // Multi-Server Inputs with 'Test / Preview' Buttons + Live Type Detection Badge
                 ServerUrlWithTestRow(
-                    label = "Server 1: Primary Stream URL",
+                    label = "Server 1: Primary Stream / CDN / Drive / Embed URL",
                     value = server1Url,
                     onValueChange = { server1Url = it },
-                    placeholder = "https://cdn.../stream.m3u8 or .mp4",
+                    placeholder = "https://...r2.cloudflarestorage.com/...mkv or drive.google.com/file/d/...",
                     testTag = "admin_c_stream",
                     onTest = { triggerTestAndPreview("Server 1", server1Url) }
                 )
                 ServerUrlWithTestRow(
-                    label = "Server 2: Backup URL",
+                    label = "Server 2: Backup CDN / Google Drive / Embed URL",
                     value = server2Url,
                     onValueChange = { server2Url = it },
-                    placeholder = "Alternate Server 1 URL (optional)",
+                    placeholder = "https://drive.google.com/file/d/.../view or https://hdplay4u.tv/watch/...",
                     testTag = "admin_c_server2",
                     onTest = { triggerTestAndPreview("Server 2", server2Url) }
                 )
                 ServerUrlWithTestRow(
-                    label = "Server 3: Backup URL",
+                    label = "Server 3: Backup CDN / Drive / Embed URL",
                     value = server3Url,
                     onValueChange = { server3Url = it },
-                    placeholder = "Alternate Server 2 URL (optional)",
+                    placeholder = "Alternate Server 3 URL or <iframe src=...>",
                     testTag = "admin_c_server3",
                     onTest = { triggerTestAndPreview("Server 3", server3Url) }
                 )
                 ServerUrlWithTestRow(
-                    label = "Server 4: Backup URL",
+                    label = "Server 4: Backup CDN / Drive / Embed URL",
                     value = server4Url,
                     onValueChange = { server4Url = it },
-                    placeholder = "Alternate Server 3 URL (optional)",
+                    placeholder = "Alternate Server 4 URL (auto-failover)",
                     testTag = "admin_c_server4",
                     onTest = { triggerTestAndPreview("Server 4", server4Url) }
                 )
@@ -1272,11 +1246,49 @@ internal fun AdminContentInjectorTab(
                 )
                 AdminCheckboxRow(
                     label = "Auto-Push Alert on Publish",
-                    subtitle = "Automatically notifies users on new movies, series, seasons, episodes & Live TV (skips plain edits)",
+                    subtitle = "Automatically sends native Android notification on movie, series, episode & Live TV upload",
                     checked = autoPushAlert,
                     onCheckedChange = { autoPushAlert = it },
                     testTag = "admin_flag_autopush"
                 )
+                if (autoPushAlert && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AdminPalette.Amber.copy(alpha = 0.12f))
+                            .border(1.dp, AdminPalette.Amber.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Allow notifications so uploads pop up instantly on this device",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 10.5.sp,
+                            color = Color(0xFFFDE68A),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            onClick = {
+                                adminNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = AdminPalette.Amber,
+                            modifier = Modifier.testTag("admin_enable_notif_perm_btn")
+                        ) {
+                            Text(
+                                text = "Allow",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = Color.Black,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
 
                 Spacer(Modifier.height(2.dp))
 
@@ -1579,6 +1591,10 @@ private fun ServerUrlWithTestRow(
     testTag: String,
     onTest: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    val detected = remember(value) {
+        if (value.isBlank()) null else com.example.player.StreamLinkResolver.classify(value)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1590,9 +1606,37 @@ private fun ServerUrlWithTestRow(
                 fontFamily = PlusJakartaFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 11.sp,
-                color = AdminPalette.TextSecondary
+                color = AdminPalette.TextSecondary,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            TestPreviewPillButton(onClick = onTest)
+            Spacer(modifier = Modifier.width(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Surface(
+                    onClick = {
+                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                        if (pasted.isNotEmpty()) {
+                            val sanitized = com.example.player.StreamLinkResolver.sanitizeInputUrl(pasted)
+                            onValueChange(sanitized.ifBlank { pasted })
+                        }
+                    },
+                    shape = RoundedCornerShape(7.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, AdminPalette.Border),
+                    modifier = Modifier.testTag("${testTag}_paste")
+                ) {
+                    Text(
+                        text = "Paste",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.5.sp,
+                        color = Color(0xFFE4E4E7),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                TestPreviewPillButton(onClick = onTest)
+            }
         }
         AdminInputField(
             value = value,
@@ -1600,11 +1644,44 @@ private fun ServerUrlWithTestRow(
             placeholder = placeholder,
             testTag = testTag
         )
+        if (detected != null) {
+            val badgeTint = when {
+                detected.kind == com.example.player.StreamLinkKind.INVALID -> Color(0xFFF87171)
+                detected.isLikelyExpired -> AdminPalette.Amber
+                detected.kind == com.example.player.StreamLinkKind.WEB_EMBED -> Color(0xFF60A5FA)
+                else -> AdminPalette.Emerald
+            }
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = badgeTint.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, badgeTint.copy(alpha = 0.35f))
+            ) {
+                Text(
+                    text = when {
+                        detected.kind == com.example.player.StreamLinkKind.INVALID ->
+                            "Invalid link — paste an https:// stream, Google Drive, CDN, or embed URL"
+                        detected.isLikelyExpired ->
+                            "Warning: Signed CDN link expired (X-Amz-Expires elapsed) — paste a fresh link"
+                        detected.kind == com.example.player.StreamLinkKind.GOOGLE_DRIVE_DIRECT ->
+                            "Detected: ${detected.badgeLabel} • Native Direct + Drive Web Fallback"
+                        detected.kind == com.example.player.StreamLinkKind.WEB_EMBED ->
+                            "Detected: ${detected.badgeLabel} • Plays in In-App Web Player"
+                        else ->
+                            "Detected: ${detected.badgeLabel} • Native Media3 Player"
+                    },
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 9.5.sp,
+                    color = badgeTint,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun TestPreviewPillButton(onClick: () -> Unit) {
+internal fun TestPreviewPillButton(onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(7.dp),

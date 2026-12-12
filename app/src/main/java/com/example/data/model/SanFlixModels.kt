@@ -36,10 +36,19 @@ data class AppUpdateConfig(
 @Keep
 @IgnoreExtraProperties
 data class SupportConfig(
-    val whatsappNumber: String = "",
-    val whatsappMessage: String = "Hello SanFlix-Pro Support, I need help.",
+    val tiktokUrl: String = DEFAULT_TIKTOK_URL,
+    val tiktokHandle: String = DEFAULT_TIKTOK_HANDLE,
+    val supportMessage: String = DEFAULT_SUPPORT_MESSAGE,
     val updatedAt: Timestamp? = null
-)
+) {
+    companion object {
+        const val DEFAULT_TIKTOK_URL =
+            "https://www.tiktok.com/@sanflix.pro.offici?_r=1&_t=ZS-9C9a2btHVv3"
+        const val DEFAULT_TIKTOK_HANDLE = "@sanflix.pro.offici"
+        const val DEFAULT_SUPPORT_MESSAGE =
+            "Follow & message us on TikTok for fast support, movie requests & updates."
+    }
+}
 
 data class AdminPublishedItem(
     val id: String,
@@ -149,6 +158,7 @@ data class EpisodeItem(
     val durationLabel: String = "42m",
     val synopsis: String = "",
     val streamUrl: String = "",
+    val backupStreamUrl: String = "",
     val downloadUrl: String = ""
 )
 

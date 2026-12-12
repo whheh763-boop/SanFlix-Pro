@@ -107,14 +107,21 @@ class LocalAdminCmsStore(context: Context) {
         } else {
             val cleanEpisodes = pkg.episodes.mapIndexed { idx, ep ->
                 EpisodeItem(
-                    number = ep.number.coerceAtLeast(idx + 1),
+                    number = ep.number.coerceAtLeast(1),
                     season = ep.season.coerceAtLeast(1),
-                    title = ep.title.ifBlank { "Episode ${idx + 1}" },
+                    title = ep.title.ifBlank { "Episode ${ep.number.coerceAtLeast(idx + 1)}" },
                     durationLabel = ep.durationLabel.ifBlank { "42m" },
                     synopsis = ep.synopsis,
                     streamUrl = ep.streamUrl.trim(),
+                    backupStreamUrl = ep.backupStreamUrl.trim(),
                     downloadUrl = ep.downloadUrl.trim()
                 )
+            }
+            val effectiveStream = primaryStream.ifBlank {
+                cleanEpisodes
+                    .firstOrNull { it.streamUrl.isNotBlank() || it.backupStreamUrl.isNotBlank() }
+                    ?.let { it.streamUrl.ifBlank { it.backupStreamUrl } }
+                    .orEmpty()
             }
             val catalogTitle = CatalogTitle(
                 id = docId,
@@ -134,7 +141,7 @@ class LocalAdminCmsStore(context: Context) {
                 maturityRating = if (pkg.matureRestricted) "A 18+" else "U/A 13+",
                 posterUrl = pkg.posterUrl.trim().ifBlank { pkg.bannerUrl.trim() },
                 bannerUrl = pkg.bannerUrl.trim(),
-                streamUrl = primaryStream,
+                streamUrl = effectiveStream,
                 backupStreamUrls = backupUrls,
                 trailerYoutubeId = pkg.trailerYoutubeId.trim(),
                 download480p = pkg.download480p.trim(),
@@ -363,8 +370,9 @@ class LocalAdminCmsStore(context: Context) {
             put(
                 "supportConfig",
                 JSONObject().apply {
-                    put("whatsappNumber", sup.whatsappNumber)
-                    put("whatsappMessage", sup.whatsappMessage)
+                    put("tiktokUrl", sup.tiktokUrl)
+                    put("tiktokHandle", sup.tiktokHandle)
+                    put("supportMessage", sup.supportMessage)
                 }
             )
         }
@@ -424,9 +432,15 @@ class LocalAdminCmsStore(context: Context) {
             )
         }
         val supportConfig = root.optJSONObject("supportConfig")?.let { obj ->
+            val savedUrl = obj.optString("tiktokUrl").trim()
+                .takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+                ?: SupportConfig.DEFAULT_TIKTOK_URL
             SupportConfig(
-                whatsappNumber = obj.optString("whatsappNumber"),
-                whatsappMessage = obj.optString("whatsappMessage", "Hello SanFlix-Pro Support, I need help.")
+                tiktokUrl = savedUrl,
+                tiktokHandle = obj.optString("tiktokHandle", SupportConfig.DEFAULT_TIKTOK_HANDLE)
+                    .ifBlank { SupportConfig.DEFAULT_TIKTOK_HANDLE },
+                supportMessage = obj.optString("supportMessage", SupportConfig.DEFAULT_SUPPORT_MESSAGE)
+                    .ifBlank { SupportConfig.DEFAULT_SUPPORT_MESSAGE }
             )
         }
         return LocalAdminCmsState(
@@ -487,6 +501,7 @@ class LocalAdminCmsStore(context: Context) {
                             put("durationLabel", ep.durationLabel)
                             put("synopsis", ep.synopsis)
                             put("streamUrl", ep.streamUrl)
+                            put("backupStreamUrl", ep.backupStreamUrl)
                             put("downloadUrl", ep.downloadUrl)
                         }
                     )
@@ -508,6 +523,7 @@ class LocalAdminCmsStore(context: Context) {
                         durationLabel = ep.optString("durationLabel", "42m"),
                         synopsis = ep.optString("synopsis"),
                         streamUrl = ep.optString("streamUrl"),
+                        backupStreamUrl = ep.optString("backupStreamUrl"),
                         downloadUrl = ep.optString("downloadUrl")
                     )
                 )

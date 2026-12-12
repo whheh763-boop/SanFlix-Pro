@@ -99,7 +99,8 @@ fun HomeScreen(
     onToggleMyList: (CatalogTitle) -> Unit,
     onLiveChannelClicked: (LiveChannel) -> Unit,
     onNotificationsClicked: () -> Unit,
-    onResumeLatestClicked: () -> Unit
+    onResumeLatestClicked: () -> Unit,
+    onAiMagicClicked: (String?) -> Unit = {}
 ) {
     val context = LocalContext.current
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
@@ -359,6 +360,7 @@ fun HomeScreen(
             onNotificationsClick = onNotificationsClicked,
             onVoiceSearchClick = launchVoiceSearch,
             onResumeLatestClick = onResumeLatestClicked,
+            onAiMagicClick = { onAiMagicClicked(searchQuery.takeIf { it.isNotBlank() }) },
             onSearchSubmit = { onRecordSearch(searchQuery) }
         )
 

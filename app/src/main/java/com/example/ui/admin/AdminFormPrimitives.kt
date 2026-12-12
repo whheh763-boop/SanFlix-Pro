@@ -383,44 +383,82 @@ internal fun AdminMiniPlayerPreview(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
-    var playbackError by remember(streamUrl) { mutableStateOf<String?>(null) }
-    var isBuffering by remember(streamUrl) { mutableStateOf(true) }
+    val resolved = remember(streamUrl) {
+        com.example.player.StreamLinkResolver.classify(streamUrl)
+    }
+    var useWebEmbedPreview by remember(streamUrl) {
+        mutableStateOf(resolved.kind.isWebEmbed)
+    }
+    var playbackError by remember(streamUrl, useWebEmbedPreview) { mutableStateOf<String?>(null) }
+    var isBuffering by remember(streamUrl, useWebEmbedPreview) { mutableStateOf(true) }
+    var webReloadToken by remember(streamUrl) { mutableStateOf(0) }
 
-    val exoPlayer = remember(streamUrl) {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(12_000)
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-        val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(streamUrl.trim()))
-        if (streamUrl.contains(".m3u8", ignoreCase = true)) {
-            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-        }
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(httpFactory))
-            .build()
-            .apply {
+    val exoPlayer = remember(resolved.url, useWebEmbedPreview) {
+        if (useWebEmbedPreview || resolved.url.isBlank()) {
+            null
+        } else {
+            val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(resolved.url))
+            when (resolved.kind) {
+                com.example.player.StreamLinkKind.DIRECT_HLS ->
+                    mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                com.example.player.StreamLinkKind.DIRECT_DASH ->
+                    mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+                else -> Unit
+            }
+            com.example.player.SanFlixExoPlayerFactory.buildPlayer(
+                context = context,
+                forMiniPreview = true
+            ).apply {
                 setMediaItem(mediaItemBuilder.build())
                 playWhenReady = true
                 prepare()
             }
+        }
     }
 
     DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-            }
+        if (exoPlayer == null) {
+            onDispose { }
+        } else {
+            val listener = object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    isBuffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_READY) {
+                        playbackError = null
+                    }
+                }
 
-            override fun onPlayerError(error: PlaybackException) {
-                isBuffering = false
-                playbackError = error.errorCodeName
+                override fun onPlayerError(error: PlaybackException) {
+                    isBuffering = false
+                    val isUnrecognized = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+                    val isCodecUnsupported =
+                        com.example.player.SanFlixExoPlayerFactory.isVideoDecoderUnsupportedError(error)
+                    if (resolved.kind == com.example.player.StreamLinkKind.GOOGLE_DRIVE_DIRECT &&
+                        !resolved.fallbackEmbedUrl.isNullOrBlank()
+                    ) {
+                        playbackError = null
+                        useWebEmbedPreview = true
+                    } else if (isUnrecognized && resolved.detectedContainer !in setOf("MKV", "MP4", "WEBM", "HLS", "DASH")) {
+                        useWebEmbedPreview = true
+                    } else if (resolved.isLikelyExpired && error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+                        playbackError = "Signed Cloudflare R2 / S3 link has expired (X-Amz-Expires elapsed). Generate a fresh link."
+                    } else if (isCodecUnsupported) {
+                        playbackError = "10-bit HEVC (x265) video exceeds this device/emulator's decoder. Phones with hardware HEVC will play it — add an x264 / Embed / Google Drive mirror in Server 2."
+                    } else {
+                        playbackError = error.errorCodeName
+                    }
+                }
             }
-        }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            exoPlayer.addListener(listener)
+            onDispose {
+                try {
+                    exoPlayer.removeListener(listener)
+                    exoPlayer.release()
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -452,7 +490,7 @@ internal fun AdminMiniPlayerPreview(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Mini-Player Preview • $label",
+                        text = "Preview • $label (${resolved.badgeLabel})",
                         fontFamily = PlusJakartaFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp,
@@ -461,21 +499,45 @@ internal fun AdminMiniPlayerPreview(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .clickable(onClick = onClose)
-                        .testTag("admin_mini_player_close"),
-                    contentAlignment = Alignment.Center
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close mini player",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    Surface(
+                        onClick = {
+                            useWebEmbedPreview = !useWebEmbedPreview
+                            if (useWebEmbedPreview) webReloadToken++
+                        },
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, AdminPalette.BlueAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("admin_preview_mode_toggle")
+                    ) {
+                        Text(
+                            text = if (useWebEmbedPreview) "Native" else "Web Embed",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.5.sp,
+                            color = Color(0xFF93C5FD),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable(onClick = onClose)
+                            .testTag("admin_mini_player_close"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close mini player",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
             }
 
@@ -504,30 +566,40 @@ internal fun AdminMiniPlayerPreview(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(186.dp)
+                    .height(206.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.Black)
                     .border(1.dp, AdminPalette.Border, RoundedCornerShape(12.dp))
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = exoPlayer
-                            useController = true
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            layoutParams = FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        }
-                    },
-                    update = { view ->
-                        if (view.player != exoPlayer) {
-                            view.player = exoPlayer
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (useWebEmbedPreview && resolved.url.isNotBlank()) {
+                    com.example.ui.player.WebEmbedVideoView(
+                        url = resolved.fallbackEmbedUrl ?: resolved.url,
+                        reloadToken = webReloadToken,
+                        onLoadingChanged = { loading -> isBuffering = loading },
+                        onError = { msg -> playbackError = msg },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (exoPlayer != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = true
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                        },
+                        update = { view ->
+                            if (view.player != exoPlayer) {
+                                view.player = exoPlayer
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
                 if (playbackError != null) {
                     Box(
@@ -537,12 +609,37 @@ internal fun AdminMiniPlayerPreview(
                             .padding(12.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "Player Notice: $playbackError\nVerify CORS/codec or direct stream URL",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontSize = 11.sp,
-                            color = Color(0xFFFCA5A5)
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Player Notice: $playbackError\nTry Web Embed preview or check link expiry",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.sp,
+                                color = Color(0xFFFCA5A5)
+                            )
+                            if (!useWebEmbedPreview && resolved.url.isNotBlank()) {
+                                Surface(
+                                    onClick = {
+                                        playbackError = null
+                                        useWebEmbedPreview = true
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = AdminPalette.BlueAccent.copy(alpha = 0.25f),
+                                    border = BorderStroke(1.dp, AdminPalette.BlueAccent)
+                                ) {
+                                    Text(
+                                        text = "Try Web Embed Preview",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        color = Color(0xFFBFDBFE),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else if (isBuffering) {
                     Box(
@@ -554,7 +651,7 @@ internal fun AdminMiniPlayerPreview(
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
                         Text(
-                            text = "BUFFERING...",
+                            text = if (useWebEmbedPreview) "LOADING EMBED..." else "BUFFERING...",
                             fontFamily = PlusJakartaFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 9.sp,

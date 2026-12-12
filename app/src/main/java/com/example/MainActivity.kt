@@ -75,6 +75,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ads.UnityRewardedAdManager
+import com.example.ai.AiMagicViewModel
+import com.example.ai.configureAppCheck
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.findActivity
 import com.example.auth.onGoogleSignInClicked
@@ -89,6 +91,7 @@ import com.example.notifications.ContentPublishNotificationEngine
 import com.example.notifications.NotificationTopicManager
 import com.example.notifications.SanFlixNotificationConstants
 import com.example.ui.admin.AdminStudioScreen
+import com.example.ui.components.GeminiAiMagicSheet
 import com.example.ui.components.HomeAlertsBottomSheet
 import com.example.ui.components.OneTimeSessionUnlockModal
 import com.example.ui.components.SanFlixNotificationPermissionDialog
@@ -156,6 +159,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         NotificationTopicManager.ensureChannel(applicationContext)
         extractDeepLink(intent)
@@ -299,7 +303,8 @@ private fun SanFlixRootApp(
                                 currentUserDisplayName = currentUser?.displayName
                                     ?: currentUser?.email?.substringBefore("@")
                                     ?: "Guest Viewer",
-                                currentUserEmailVerified = verified
+                                currentUserEmailVerified = verified,
+                                appContext = context.applicationContext
                             )
                         }
                     }
@@ -374,6 +379,12 @@ private fun SanFlixMainShell(
     var pendingUnlockAction by remember { mutableStateOf<PendingUnlockAction?>(null) }
     var showUnlockedToast by remember { mutableStateOf(false) }
     var isAdminStudioOpen by rememberSaveable { mutableStateOf(false) }
+
+    val aiMagicViewModel: AiMagicViewModel = viewModel()
+    val isAiMagicSheetOpen by aiMagicViewModel.isSheetOpen.collectAsStateWithLifecycle()
+    val aiMagicFocusedTitle by aiMagicViewModel.focusedTitle.collectAsStateWithLifecycle()
+    val aiMagicMessages by aiMagicViewModel.messages.collectAsStateWithLifecycle()
+    val aiMagicUiState by aiMagicViewModel.uiState.collectAsStateWithLifecycle()
 
     val playbackController = remember(context) {
         SanFlixPlaybackController(
@@ -719,8 +730,8 @@ private fun SanFlixMainShell(
             onPublishOtaRelease = { ver, url, notes, cb ->
                 viewModel.publishOtaRelease(ver, url, notes, cb)
             },
-            onSaveWhatsAppSupport = { num, msg, cb ->
-                viewModel.saveWhatsAppSupportConfig(num, msg, cb)
+            onSaveTikTokSupport = { url, msg, cb ->
+                viewModel.saveTikTokSupportConfig(url, msg, cb)
             },
             onLockAndExit = { isAdminStudioOpen = false }
         )
@@ -770,8 +781,25 @@ private fun SanFlixMainShell(
                         selectedDetailEpisode = null
                     },
                     onWatchNow = { item, ep ->
-                        val url = ep?.streamUrl?.ifBlank { item.streamUrl } ?: item.streamUrl
+                        val url = ep?.streamUrl?.ifBlank { ep.backupStreamUrl }?.ifBlank { item.streamUrl }
+                            ?: item.streamUrl
                         if (url.isNotBlank()) {
+                            val playbackItem = if (ep != null) {
+                                val epBackups = buildList {
+                                    if (ep.backupStreamUrl.isNotBlank() && ep.backupStreamUrl != url) {
+                                        add(ep.backupStreamUrl)
+                                    }
+                                    if (item.streamUrl.isNotBlank() && item.streamUrl != url) {
+                                        add(item.streamUrl)
+                                    }
+                                    item.backupStreamUrls.forEach { b ->
+                                        if (b.isNotBlank() && b != url) add(b)
+                                    }
+                                }.distinct()
+                                item.copy(streamUrl = url, backupStreamUrls = epBackups)
+                            } else {
+                                item
+                            }
                             requestPlayWithSessionGate(
                                 PlaybackRequest(
                                     id = if (ep != null) "${item.id}_s${ep.season}e${ep.number}" else item.id,
@@ -780,7 +808,7 @@ private fun SanFlixMainShell(
                                     streamUrl = url,
                                     liveStream = false,
                                     artworkUrl = item.posterUrl,
-                                    catalogTitle = item
+                                    catalogTitle = playbackItem
                                 )
                             )
                         } else {
@@ -798,7 +826,15 @@ private fun SanFlixMainShell(
                         viewModel.selectNetworkFilter(null)
                         currentTab = SanFlixTab.EXPLORE
                     },
-                    onRelatedTitleClicked = { requestOpenTitleWithSessionGate(it) }
+                    onRelatedTitleClicked = { requestOpenTitleWithSessionGate(it) },
+                    onResolveTrailer = { item -> viewModel.resolveTrailerForTitle(item) },
+                    onAiMagicClicked = { focused ->
+                        aiMagicViewModel.openForTitle(
+                            title = focused,
+                            catalogTitles = visibleTitles,
+                            liveChannels = liveChannels
+                        )
+                    }
                 )
             }
         } else {
@@ -960,6 +996,13 @@ private fun SanFlixMainShell(
                             } else {
                                 Toast.makeText(context, "Tap any title to start watching", Toast.LENGTH_SHORT).show()
                             }
+                        },
+                        onAiMagicClicked = { query ->
+                            aiMagicViewModel.openForDiscovery(
+                                initialQuery = query,
+                                catalogTitles = visibleTitles,
+                                liveChannels = liveChannels
+                            )
                         }
                     )
 
@@ -980,7 +1023,14 @@ private fun SanFlixMainShell(
                         onNetworkSelected = { viewModel.selectNetworkFilter(it) },
                         onClearActressFilter = { viewModel.selectActressFilter(null) },
                         onClearAllFilters = { viewModel.clearExploreFilters() },
-                        onTitleClicked = { requestOpenTitleWithSessionGate(it) }
+                        onTitleClicked = { requestOpenTitleWithSessionGate(it) },
+                        onAiMagicClicked = { query ->
+                            aiMagicViewModel.openForDiscovery(
+                                initialQuery = query,
+                                catalogTitles = visibleTitles,
+                                liveChannels = liveChannels
+                            )
+                        }
                     )
 
                     SanFlixTab.LIVE_TV -> LiveTvScreen(
@@ -1191,87 +1241,6 @@ private fun SanFlixMainShell(
             onToggleSeriesAndEpisodes = { enabled -> viewModel.setNotifySeriesAndEpisodes(enabled) },
             onToggleLiveTvUpdates = { enabled -> viewModel.setNotifyLiveTvUpdates(enabled) },
             onToggleAppUpdates = { enabled -> viewModel.setNotifyAppUpdates(enabled) },
-            onSendTestNotification = {
-                scope.launch {
-                    val sampleAlert = notifications.firstOrNull()
-                    val sampleTitle = titles.firstOrNull { it.posterUrl.isNotBlank() } ?: titles.firstOrNull()
-                    val sampleLive = liveChannels.firstOrNull { it.logoUrl.isNotBlank() } ?: liveChannels.firstOrNull()
-
-                    val notifTitle: String
-                    val notifBody: String
-                    val notifPoster: String
-                    val notifType: String
-                    val notifTargetId: String
-                    var notifSeason = 0
-                    var notifEpisode = 0
-
-                    when {
-                        sampleAlert != null -> {
-                            notifTitle = sampleAlert.title.ifBlank { "SanFlix Pro" }
-                            notifBody = sampleAlert.message.ifBlank { "Tap WATCH NOW to open on SanFlix Pro." }
-                            notifPoster = sampleAlert.posterUrl
-                            notifType = ContentPublishNotificationEngine.resolveDeepLinkType(sampleAlert.category)
-                            notifTargetId = sampleAlert.targetId
-                            notifSeason = sampleAlert.seasonNumber
-                            notifEpisode = sampleAlert.episodeNumber
-                        }
-                        sampleTitle != null -> {
-                            val built = ContentPublishNotificationEngine.buildAlertForType(
-                                type = if (sampleTitle.series) {
-                                    com.example.notifications.PublishNotificationType.NEW_SERIES
-                                } else {
-                                    com.example.notifications.PublishNotificationType.NEW_MOVIE
-                                },
-                                contentName = sampleTitle.title,
-                                targetId = sampleTitle.id,
-                                posterUrl = sampleTitle.posterUrl
-                            )
-                            notifTitle = built.title
-                            notifBody = built.message
-                            notifPoster = built.posterUrl
-                            notifType = built.type.deepLinkType
-                            notifTargetId = built.targetId
-                        }
-                        sampleLive != null -> {
-                            val built = ContentPublishNotificationEngine.buildAlertForType(
-                                type = com.example.notifications.PublishNotificationType.NEW_LIVE_TV,
-                                contentName = sampleLive.name,
-                                targetId = sampleLive.id,
-                                posterUrl = sampleLive.logoUrl
-                            )
-                            notifTitle = built.title
-                            notifBody = built.message
-                            notifPoster = built.posterUrl
-                            notifType = built.type.deepLinkType
-                            notifTargetId = built.targetId
-                        }
-                        else -> {
-                            notifTitle = "🎬 New Movie Added!"
-                            notifBody = "New releases are now available on SanFlix Pro. Watch Now!"
-                            notifPoster = ""
-                            notifType = SanFlixNotificationConstants.TYPE_MOVIE
-                            notifTargetId = ""
-                        }
-                    }
-
-                    val posted = NotificationTopicManager.showYouTubeStyleAlert(
-                        context = context.applicationContext,
-                        notificationId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt(),
-                        title = notifTitle,
-                        body = notifBody,
-                        posterUrl = notifPoster,
-                        deepLinkType = notifType,
-                        targetId = notifTargetId,
-                        seasonNumber = notifSeason,
-                        episodeNumber = notifEpisode
-                    )
-                    Toast.makeText(
-                        context,
-                        if (posted) "Notification sent! Check your status bar" else "Please allow notification permission",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            },
             onNotificationClicked = { alert ->
                 val resolvedType = ContentPublishNotificationEngine.resolveDeepLinkType(alert.category)
                 when {
@@ -1308,6 +1277,31 @@ private fun SanFlixMainShell(
                 }
             },
             onDismiss = { showHomeAlertsSheet = false }
+        )
+    }
+
+    if (isAiMagicSheetOpen) {
+        GeminiAiMagicSheet(
+            focusedTitle = aiMagicFocusedTitle,
+            messages = aiMagicMessages,
+            uiState = aiMagicUiState,
+            catalogTitles = visibleTitles,
+            onSendPrompt = { prompt ->
+                aiMagicViewModel.sendPrompt(
+                    prompt = prompt,
+                    catalogTitles = visibleTitles,
+                    liveChannels = liveChannels
+                )
+            },
+            onRetry = {
+                aiMagicViewModel.retryLastPrompt(
+                    catalogTitles = visibleTitles,
+                    liveChannels = liveChannels
+                )
+            },
+            onClearChat = { aiMagicViewModel.clearConversation() },
+            onSelectCatalogTitle = { picked -> requestOpenTitleWithSessionGate(picked) },
+            onDismiss = { aiMagicViewModel.dismissSheet() }
         )
     }
 

@@ -145,11 +145,38 @@ class SanFlixPlaybackController(
     var exoPlayer by mutableStateOf<ExoPlayer?>(null)
         private set
 
+    // Multi-server + Web Embed / Signed CDN playback state
+    var serverOptions by mutableStateOf<List<com.example.player.PlaybackServerOption>>(emptyList())
+        private set
+
+    var activeServerIndex by mutableIntStateOf(0)
+        private set
+
+    var isWebEmbedMode by mutableStateOf(false)
+        private set
+
+    var activeEmbedUrl by mutableStateOf<String?>(null)
+        private set
+
+    var embedReloadToken by mutableIntStateOf(0)
+        private set
+
+    var failoverNotice by mutableStateOf<String?>(null)
+        private set
+
+    var isCodecUnsupportedError by mutableStateOf(false)
+        private set
+
+    val activeServerOption: com.example.player.PlaybackServerOption?
+        get() = serverOptions.getOrNull(activeServerIndex)
+
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var positionTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var currentDataSaver: Boolean = false
     private var currentListener: Player.Listener? = null
+    private val triedServerIndices = mutableSetOf<Int>()
+    private val triedWebEmbedFallbackIndices = mutableSetOf<Int>()
 
     init {
         SanFlixAudioBridge.listener = this
@@ -163,14 +190,15 @@ class SanFlixPlaybackController(
     ) {
         saveProgressIfNeeded()
         currentDataSaver = dataSaverEnabled
+        val candidates = com.example.player.StreamLinkResolver.buildServerOptions(request)
         val sameStream = activeRequest?.streamUrl == request.streamUrl &&
             activeRequest?.id == request.id &&
-            exoPlayer != null &&
+            (exoPlayer != null || (isWebEmbedMode && !activeEmbedUrl.isNullOrBlank())) &&
             playbackError == null
 
         if (sameStream) {
             isMiniPlayer = false
-            if (autoPlay) {
+            if (autoPlay && !isWebEmbedMode) {
                 exoPlayer?.playWhenReady = true
                 exoPlayer?.play()
             }
@@ -181,32 +209,132 @@ class SanFlixPlaybackController(
         activeRequest = request
         isMiniPlayer = false
         playbackError = null
-        isBuffering = true
+        failoverNotice = null
+        triedServerIndices.clear()
+        triedWebEmbedFallbackIndices.clear()
+        serverOptions = candidates
+        activeServerIndex = 0
         currentPositionMs = request.startPositionMs
         durationMs = 0L
         selectedQuality = if (dataSaverEnabled) VideoQualityOption.P480 else VideoQualityOption.AUTO
         playbackSpeed = 1.0f
         ultraBoostActive = startUltraBoost
 
-        val player = buildExoPlayer(request, dataSaverEnabled, autoPlay)
-        exoPlayer = player
-        attachPlayerListener(player)
-        applyAudioOnlyTrackSelection(player, isAudioOnlyMode)
-        applyUltraBoostAudio(player, ultraBoostActive)
-        startPositionTicker()
-        if (isAudioOnlyMode) {
-            syncAudioServiceNotification()
+        if (candidates.isEmpty()) {
+            isWebEmbedMode = false
+            activeEmbedUrl = null
+            isBuffering = false
+            playbackError = "No valid stream or embed URL configured for this title."
+            return
         }
+
+        loadServerAtIndex(
+            index = 0,
+            autoPlay = autoPlay,
+            resumePosMs = request.startPositionMs
+        )
+    }
+
+    fun switchServer(index: Int) {
+        if (index !in serverOptions.indices) return
+        val req = activeRequest ?: return
+        val resumePos = if (req.liveStream || isWebEmbedMode) 0L else currentPositionMs
+        failoverNotice = "Switched to ${serverOptions[index].label} (${serverOptions[index].badgeLabel})"
+        loadServerAtIndex(
+            index = index,
+            autoPlay = true,
+            resumePosMs = resumePos
+        )
+    }
+
+    fun openCurrentServerInWebEmbed() {
+        val option = activeServerOption ?: return
+        failoverNotice = "Opened ${option.label} in Web Embed Player"
+        loadServerAtIndex(
+            index = activeServerIndex,
+            autoPlay = true,
+            resumePosMs = 0L,
+            forceWebEmbed = true
+        )
+    }
+
+    fun reloadWebEmbed() {
+        if (isWebEmbedMode && !activeEmbedUrl.isNullOrBlank()) {
+            playbackError = null
+            embedReloadToken++
+        }
+    }
+
+    fun clearFailoverNotice() {
+        failoverNotice = null
+    }
+
+    fun playActiveServerAudioOnlyFallback() {
+        val req = activeRequest ?: return
+        isAudioOnlyMode = true
+        isCodecUnsupportedError = false
+        playbackError = null
+        val resumePos = if (req.liveStream) 0L else currentPositionMs
+        loadServerAtIndex(
+            index = activeServerIndex.coerceIn(0, (serverOptions.size - 1).coerceAtLeast(0)),
+            autoPlay = true,
+            resumePosMs = resumePos
+        )
+        syncAudioServiceNotification()
     }
 
     fun retryCurrentStream() {
         val req = activeRequest ?: return
-        val resumePos = currentPositionMs
+        if (isWebEmbedMode && !activeEmbedUrl.isNullOrBlank()) {
+            playbackError = null
+            embedReloadToken++
+            return
+        }
+        val resumePos = if (req.liveStream) 0L else currentPositionMs
+        triedServerIndices.clear()
+        triedWebEmbedFallbackIndices.clear()
+        loadServerAtIndex(
+            index = activeServerIndex.coerceIn(0, (serverOptions.size - 1).coerceAtLeast(0)),
+            autoPlay = true,
+            resumePosMs = resumePos
+        )
+    }
+
+    private fun loadServerAtIndex(
+        index: Int,
+        autoPlay: Boolean,
+        resumePosMs: Long,
+        forceWebEmbed: Boolean = false
+    ) {
+        val req = activeRequest ?: return
+        val option = serverOptions.getOrNull(index) ?: return
+
         releasePlayerOnly()
+        activeServerIndex = index
+        triedServerIndices.add(index)
         playbackError = null
+        isCodecUnsupportedError = false
+
+        if (forceWebEmbed || option.kind.isWebEmbed) {
+            triedWebEmbedFallbackIndices.add(index)
+            if (isAudioOnlyMode) {
+                isAudioOnlyMode = false
+                SanFlixAudioService.stop(appContext)
+            }
+            isWebEmbedMode = true
+            activeEmbedUrl = option.fallbackEmbedUrl ?: option.url
+            embedReloadToken++
+            isBuffering = false
+            isPlaying = true
+            return
+        }
+
+        isWebEmbedMode = false
+        activeEmbedUrl = null
         isBuffering = true
-        val retryReq = if (req.liveStream) req else req.copy(startPositionMs = resumePos)
-        val player = buildExoPlayer(retryReq, currentDataSaver, autoPlay = true)
+        val effectiveReq = if (req.liveStream) req.copy(streamUrl = option.url)
+        else req.copy(streamUrl = option.url, startPositionMs = resumePosMs)
+        val player = buildExoPlayer(effectiveReq, option, currentDataSaver, autoPlay)
         exoPlayer = player
         attachPlayerListener(player)
         applyAudioOnlyTrackSelection(player, isAudioOnlyMode)
@@ -219,58 +347,44 @@ class SanFlixPlaybackController(
 
     private fun buildExoPlayer(
         request: PlaybackRequest,
+        option: com.example.player.PlaybackServerOption,
         dataSaverEnabled: Boolean,
         autoPlay: Boolean
     ): ExoPlayer {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(15_000)
-            .setUserAgent(
-                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-            )
-        val mediaSourceFactory = DefaultMediaSourceFactory(appContext)
-            .setDataSourceFactory(httpFactory)
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(10_000, 45_000, 1_200, 2_200)
-            .build()
-
-        val trimmedUrl = request.streamUrl.trim()
+        val trimmedUrl = option.url.trim()
         val mediaItemBuilder = MediaItem.Builder().setUri(trimmedUrl)
-        val lowerUrl = trimmedUrl.lowercase()
-        if (lowerUrl.contains(".m3u8") ||
-            (request.liveStream && !lowerUrl.contains(".mp4") && !lowerUrl.contains(".mpd"))
-        ) {
-            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-        } else if (lowerUrl.contains(".mpd")) {
-            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+
+        // Only hint manifest MIME types (HLS / DASH). Progressive containers (MKV, MP4, WebM,
+        // Cloudflare R2 signed CDN, Google Drive direct) must rely on DefaultExtractorsFactory
+        // header sniffing so extensionless or re-muxed R2/GDrive files never fail container parsing.
+        when {
+            option.kind == com.example.player.StreamLinkKind.DIRECT_HLS -> {
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            option.kind == com.example.player.StreamLinkKind.DIRECT_DASH -> {
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+            }
+            request.liveStream &&
+                option.detectedContainer.isBlank() &&
+                option.kind != com.example.player.StreamLinkKind.SIGNED_CDN_DIRECT &&
+                option.kind != com.example.player.StreamLinkKind.GOOGLE_DRIVE_DIRECT -> {
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
         }
 
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-
-        return ExoPlayer.Builder(appContext)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .build()
-            .apply {
-                setMediaItem(mediaItemBuilder.build())
-                if (dataSaverEnabled) {
-                    trackSelectionParameters = trackSelectionParameters.buildUpon()
-                        .setMaxVideoSize(854, 480)
-                        .build()
-                }
-                if (request.startPositionMs > 0L && !request.liveStream) {
-                    seekTo(request.startPositionMs)
-                }
-                playWhenReady = autoPlay
-                prepare()
+        return com.example.player.SanFlixExoPlayerFactory.buildPlayer(
+            context = appContext,
+            dataSaverEnabled = dataSaverEnabled,
+            disableVideoTrack = isAudioOnlyMode,
+            forMiniPreview = false
+        ).apply {
+            setMediaItem(mediaItemBuilder.build())
+            if (request.startPositionMs > 0L && !request.liveStream) {
+                seekTo(request.startPositionMs)
             }
+            playWhenReady = autoPlay
+            prepare()
+        }
     }
 
     private fun attachPlayerListener(player: ExoPlayer) {
@@ -293,13 +407,85 @@ class SanFlixPlaybackController(
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
                 isPlaying = false
-                Log.w(TAG, "Playback error [${error.errorCodeName}]: ${error.message}")
-                playbackError = when (error.errorCode) {
-                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                val currentOpt = activeServerOption
+                Log.w(TAG, "Playback error on ${currentOpt?.label} [${error.errorCodeName}]: ${error.message}")
+
+                // 1. If a server returned HTML / unrecognized container (e.g. watch/embed URL or
+                // Google Drive >100MB virus-scan warning page), switch seamlessly to Web Embed Player!
+                val isUnrecognizedOrHtml = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                    (error.cause?.javaClass?.simpleName?.contains("UnrecognizedInputFormat", ignoreCase = true) == true)
+
+                val isExplicitBinaryMedia = currentOpt != null &&
+                    currentOpt.detectedContainer in setOf("MKV", "MP4", "WEBM", "MOV", "AVI", "HLS", "DASH")
+
+                if (isUnrecognizedOrHtml &&
+                    currentOpt != null &&
+                    !isExplicitBinaryMedia &&
+                    activeServerIndex !in triedWebEmbedFallbackIndices
+                ) {
+                    val isDrive = currentOpt.kind == com.example.player.StreamLinkKind.GOOGLE_DRIVE_DIRECT
+                    failoverNotice = if (isDrive) {
+                        "Switched ${currentOpt.label} to Google Drive Web Player"
+                    } else {
+                        "Opened ${currentOpt.label} in Web Embed Player"
+                    }
+                    loadServerAtIndex(
+                        index = activeServerIndex,
+                        autoPlay = true,
+                        resumePosMs = 0L,
+                        forceWebEmbed = true
+                    )
+                    return
+                }
+
+                // 2. Auto-failover to the next untried backup/quality server (including Drive Web companion)
+                // so OTT playback never stops!
+                val nextIndex = serverOptions.indices.firstOrNull { it !in triedServerIndices }
+                if (nextIndex != null) {
+                    val req = activeRequest
+                    val failedLabel = currentOpt?.label ?: "Server ${activeServerIndex + 1}"
+                    val nextOpt = serverOptions[nextIndex]
+                    failoverNotice = "$failedLabel failed — auto-switched to ${nextOpt.label}"
+                    loadServerAtIndex(
+                        index = nextIndex,
+                        autoPlay = true,
+                        resumePosMs = if (req?.liveStream == true) 0L else currentPositionMs
+                    )
+                    return
+                }
+
+                // 2b. Last-resort Google Drive Web Embed fallback if current option has a Drive preview URL
+                if (currentOpt != null &&
+                    !currentOpt.fallbackEmbedUrl.isNullOrBlank() &&
+                    activeServerIndex !in triedWebEmbedFallbackIndices
+                ) {
+                    failoverNotice = "Opened ${currentOpt.label} in Google Drive Web Player"
+                    loadServerAtIndex(
+                        index = activeServerIndex,
+                        autoPlay = true,
+                        resumePosMs = 0L,
+                        forceWebEmbed = true
+                    )
+                    return
+                }
+
+                // 3. All configured servers failed: surface clear diagnostic message
+                val codecUnsupported = com.example.player.SanFlixExoPlayerFactory.isVideoDecoderUnsupportedError(error)
+                val isExpiredSignedUrl = currentOpt != null &&
+                    com.example.player.StreamLinkResolver.isPresignedUrlExpired(currentOpt.url)
+                isCodecUnsupportedError = codecUnsupported
+                playbackError = when {
+                    codecUnsupported ->
+                        "10-bit HEVC (x265) video exceeds this device's hardware video decoder. Switch to another server, try Web Embed Player, or use Audio Mode."
+                    isExpiredSignedUrl && error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                        "This Cloudflare R2 / S3 signed link has expired — please add a fresh link or switch server."
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
                         "Stream server unreachable or timed out (${error.errorCodeName})"
-                    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-                        "Broadcaster CDN temporarily blocked or geo-restricted (${error.errorCodeName})"
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                        "Stream link expired, blocked, or requires Web Embed (${error.errorCodeName})"
                     else -> "Unable to play stream (${error.errorCodeName})"
                 }
             }
@@ -589,6 +775,14 @@ class SanFlixPlaybackController(
         sleepTimerMinutesSelected = 0
         isAudioOnlyMode = false
         isMiniPlayer = false
+        isWebEmbedMode = false
+        activeEmbedUrl = null
+        serverOptions = emptyList()
+        activeServerIndex = 0
+        failoverNotice = null
+        isCodecUnsupportedError = false
+        triedServerIndices.clear()
+        triedWebEmbedFallbackIndices.clear()
         SanFlixAudioService.stop(appContext)
         releasePlayerOnly()
         activeRequest = null
@@ -618,8 +812,12 @@ class SanFlixPlaybackController(
         }
         loudnessEnhancer = null
         exoPlayer?.let { p ->
-            currentListener?.let { p.removeListener(it) }
-            p.release()
+            try {
+                currentListener?.let { p.removeListener(it) }
+                p.release()
+            } catch (err: Exception) {
+                Log.w(TAG, "Safe player release notice: ${err.message}")
+            }
         }
         currentListener = null
         exoPlayer = null

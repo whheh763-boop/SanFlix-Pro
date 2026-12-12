@@ -62,8 +62,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.model.CatalogTitle
 import com.example.data.tmdb.CastCrewMember
 import com.example.ui.theme.OutfitFontFamily
@@ -166,7 +168,8 @@ internal fun DetailActionButtonsBlock(
     onWatchNow: () -> Unit,
     onTrailerClick: () -> Unit,
     onReportBrokenLink: () -> Unit,
-    onShareClick: () -> Unit
+    onShareClick: () -> Unit,
+    onAiMagicClick: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -208,10 +211,10 @@ internal fun DetailActionButtonsBlock(
             )
         }
 
-        // Secondary buttons row: Trailer | Report Broken Link | Share
+        // Secondary buttons row: Trailer | Report | Share | AI Magic
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             DetailSecondaryActionCard(
                 icon = Icons.Outlined.Movie,
@@ -223,7 +226,7 @@ internal fun DetailActionButtonsBlock(
             )
             DetailSecondaryActionCard(
                 icon = if (isReported) Icons.Filled.CheckCircle else Icons.Filled.Flag,
-                label = if (isReported) "Link Reported" else "Report Link",
+                label = if (isReported) "Reported" else "Report",
                 accentTint = if (isReported) DetailPalette.Emerald else Color(0xFFFCA5A5),
                 testTag = "detail_report_link_button",
                 onClick = onReportBrokenLink,
@@ -236,6 +239,58 @@ internal fun DetailActionButtonsBlock(
                 testTag = "detail_share_button",
                 onClick = onShareClick,
                 modifier = Modifier.weight(1f)
+            )
+            DetailAiMagicActionCard(
+                onClick = onAiMagicClick,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailAiMagicActionCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .height(54.dp)
+            .testTag("detail_ai_magic_button")
+            .bounceClick(0.95f, onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF161326),
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.linearGradient(
+                listOf(
+                    Color(0xFF4F8CFF),
+                    Color(0xFF9B6BFF),
+                    Color(0xFFE50914)
+                )
+            )
+        )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                painter = painterResource(id = R.drawable.ic_gemini_ai_magic),
+                contentDescription = "Gemini AI Magic",
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "AI Magic",
+                fontFamily = PlusJakartaFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.5.sp,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

@@ -68,8 +68,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.model.ActressProfile
 import com.example.data.model.CatalogTaxonomy
 import com.example.data.model.CatalogTitle
@@ -100,7 +102,8 @@ fun ExploreScreen(
     onNetworkSelected: (String?) -> Unit,
     onClearActressFilter: () -> Unit,
     onClearAllFilters: () -> Unit,
-    onTitleClicked: (CatalogTitle) -> Unit
+    onTitleClicked: (CatalogTitle) -> Unit,
+    onAiMagicClicked: (String?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -281,89 +284,129 @@ fun ExploreScreen(
                     }
                 }
 
-                // Cyberpunk Glass Search Bar with Voice Search
+                // Cyberpunk Glass Search Bar + Gemini AI Magic Button right beside it
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF121217))
-                        .border(
-                            width = 1.dp,
-                            color = if (searchQuery.isNotBlank()) {
-                                Color(0xFFE50914).copy(alpha = 0.65f)
-                            } else {
-                                Color.White.copy(alpha = 0.10f)
-                            },
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = null,
-                        tint = Color(0xFFFF3B47),
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search movies, series, languages, cast...",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 13.sp,
-                                color = Color(0xFF71717A),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF121217))
+                            .border(
+                                width = 1.dp,
+                                color = if (searchQuery.isNotBlank()) {
+                                    Color(0xFFE50914).copy(alpha = 0.65f)
+                                } else {
+                                    Color.White.copy(alpha = 0.10f)
+                                },
+                                shape = RoundedCornerShape(16.dp)
                             )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 13.sp,
-                                color = Color.White
-                            ),
-                            cursorBrush = SolidColor(Color(0xFFE50914)),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = {
-                                focusManager.clearFocus()
-                                onRecordSearch(searchQuery)
-                            }),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("explore_search_input")
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = Color(0xFFFF3B47),
+                            modifier = Modifier.size(19.dp)
                         )
+                        Spacer(Modifier.width(10.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search movies, series, languages, cast...",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF71717A),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchQueryChange,
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 13.sp,
+                                    color = Color.White
+                                ),
+                                cursorBrush = SolidColor(Color(0xFFE50914)),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    focusManager.clearFocus()
+                                    onRecordSearch(searchQuery)
+                                }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("explore_search_input")
+                            )
+                        }
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(
+                                onClick = { onSearchQueryChange("") },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Clear search",
+                                    tint = Color(0xFFA1A1AA),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = launchVoiceSearch,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("explore_voice_search_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Mic,
+                                    contentDescription = "Voice search",
+                                    tint = Color(0xFFA1A1AA),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
-                    if (searchQuery.isNotBlank()) {
-                        IconButton(
-                            onClick = { onSearchQueryChange("") },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Clear search",
-                                tint = Color(0xFFA1A1AA),
-                                modifier = Modifier.size(17.dp)
+
+                    // Gemini AI Magic Button right beside Search bar
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        Color(0xFF4F8CFF),
+                                        Color(0xFF9B6BFF),
+                                        Color(0xFFE50914)
+                                    )
+                                )
                             )
-                        }
-                    } else {
-                        IconButton(
-                            onClick = launchVoiceSearch,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("explore_voice_search_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Mic,
-                                contentDescription = "Voice search",
-                                tint = Color(0xFFA1A1AA),
-                                modifier = Modifier.size(18.dp)
+                            .border(
+                                1.dp,
+                                Color.White.copy(alpha = 0.26f),
+                                RoundedCornerShape(16.dp)
                             )
-                        }
+                            .clickable {
+                                focusManager.clearFocus()
+                                onAiMagicClicked(searchQuery.takeIf { it.isNotBlank() })
+                            }
+                            .testTag("explore_ai_magic_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_gemini_ai_magic),
+                            contentDescription = "Gemini AI Magic",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
 

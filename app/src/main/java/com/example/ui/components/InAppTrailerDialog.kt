@@ -3,12 +3,14 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -21,7 +23,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,7 +42,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,28 +72,49 @@ fun InAppTrailerDialog(
     movieTitle: String,
     releaseYear: Int,
     youtubeKeyOrUrl: String,
+    onResolveTrailer: (suspend () -> String?)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var isLoading by remember { mutableStateOf(true) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    val extractedVideoId = remember(youtubeKeyOrUrl) {
+    val initialVideoId = remember(youtubeKeyOrUrl) {
         extractYoutubeVideoId(youtubeKeyOrUrl)
     }
 
-    val embedUrl = remember(extractedVideoId, movieTitle, releaseYear) {
-        if (extractedVideoId != null) {
-            "https://www.youtube.com/embed/$extractedVideoId?autoplay=1&playsinline=1&rel=0&modestbranding=1"
-        } else {
-            val q = URLEncoder.encode("$movieTitle $releaseYear official trailer", "UTF-8")
-            "https://m.youtube.com/results?search_query=$q"
+    var resolvedVideoId by remember(youtubeKeyOrUrl, movieTitle, releaseYear) {
+        mutableStateOf(initialVideoId)
+    }
+    var isResolvingTrailer by remember(youtubeKeyOrUrl, movieTitle, releaseYear) {
+        mutableStateOf(initialVideoId == null && onResolveTrailer != null)
+    }
+    var resolveAttempt by remember(youtubeKeyOrUrl, movieTitle, releaseYear) {
+        mutableIntStateOf(0)
+    }
+    var isWebLoading by remember(resolvedVideoId) { mutableStateOf(true) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    // Automatically fetch official YouTube Trailer ID from TMDB when not already saved on the title
+    LaunchedEffect(initialVideoId, movieTitle, releaseYear, resolveAttempt) {
+        if (initialVideoId != null) {
+            resolvedVideoId = initialVideoId
+            isResolvingTrailer = false
+            return@LaunchedEffect
         }
+        val resolver = onResolveTrailer
+        if (resolver == null) {
+            isResolvingTrailer = false
+            return@LaunchedEffect
+        }
+        isResolvingTrailer = true
+        val fetched = runCatching { resolver() }.getOrNull()
+        val cleanId = fetched?.let { extractYoutubeVideoId(it) }
+        resolvedVideoId = cleanId
+        isResolvingTrailer = false
     }
 
-    val externalUrl = remember(extractedVideoId, movieTitle, releaseYear) {
-        if (extractedVideoId != null) {
-            "https://www.youtube.com/watch?v=$extractedVideoId"
+    val externalUrl = remember(resolvedVideoId, movieTitle, releaseYear) {
+        val vid = resolvedVideoId
+        if (!vid.isNullOrBlank()) {
+            "https://www.youtube.com/watch?v=$vid"
         } else {
             val q = URLEncoder.encode("$movieTitle $releaseYear official trailer", "UTF-8")
             "https://www.youtube.com/results?search_query=$q"
@@ -117,7 +144,7 @@ fun InAppTrailerDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.88f))
+                .background(Color.Black.copy(alpha = 0.90f))
                 .padding(horizontal = 14.dp, vertical = 24.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -161,7 +188,11 @@ fun InAppTrailerDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Official Trailer • In-App Preview",
+                                    text = if (isResolvingTrailer) {
+                                        "Fetching TMDB Official Trailer..."
+                                    } else {
+                                        "Official Trailer • Auto-Play"
+                                    },
                                     fontFamily = PlusJakartaFontFamily,
                                     fontSize = 11.sp,
                                     color = Color(0xFFA1A1AA)
@@ -172,7 +203,7 @@ fun InAppTrailerDialog(
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.08f))
                                 .testTag("in_app_trailer_close_button")
@@ -186,7 +217,7 @@ fun InAppTrailerDialog(
                         }
                     }
 
-                    // Embedded 16:9 YouTube Player
+                    // Embedded 16:9 Direct YouTube Trailer Player
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -195,50 +226,180 @@ fun InAppTrailerDialog(
                             .border(0.5.dp, Color.White.copy(alpha = 0.08f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
+                        val activeVideoId = resolvedVideoId
+                        when {
+                            isResolvingTrailer -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(16.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color(0xFFE50914),
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(34.dp)
                                     )
-                                    setBackgroundColor(android.graphics.Color.BLACK)
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.mediaPlaybackRequiresUserGesture = false
-                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                    settings.loadWithOverviewMode = true
-                                    settings.useWideViewPort = true
-                                    webChromeClient = WebChromeClient()
-                                    webViewClient = object : WebViewClient() {
-                                        override fun onPageFinished(view: WebView?, url: String?) {
-                                            isLoading = false
-                                        }
+                                    Text(
+                                        text = "Fetching official trailer from TMDB...",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 12.sp,
+                                        color = Color(0xFFD4D4D8)
+                                    )
+                                }
+                            }
 
-                                        override fun shouldOverrideUrlLoading(
-                                            view: WebView?,
-                                            request: WebResourceRequest?
-                                        ): Boolean {
-                                            val host = request?.url?.host?.lowercase().orEmpty()
-                                            return !(host.endsWith("youtube.com") ||
-                                                host.endsWith("youtu.be") ||
-                                                host.endsWith("youtube-nocookie.com") ||
-                                                host.endsWith("googlevideo.com"))
+                            !activeVideoId.isNullOrBlank() -> {
+                                val embedHtml = remember(activeVideoId) {
+                                    buildDirectTrailerIframeHtml(activeVideoId)
+                                }
+                                AndroidView(
+                                    factory = { ctx ->
+                                        val container = FrameLayout(ctx).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            setBackgroundColor(android.graphics.Color.BLACK)
+                                        }
+                                        var customFullView: View? = null
+                                        var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+                                        val wv = WebView(ctx).apply {
+                                            layoutParams = FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            setBackgroundColor(android.graphics.Color.BLACK)
+                                            settings.javaScriptEnabled = true
+                                            settings.domStorageEnabled = true
+                                            settings.mediaPlaybackRequiresUserGesture = false
+                                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                            settings.allowFileAccess = false
+                                            settings.allowContentAccess = false
+                                            settings.setSupportMultipleWindows(false)
+                                            settings.loadWithOverviewMode = true
+                                            settings.useWideViewPort = true
+                                            settings.userAgentString =
+                                                "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+                                            webChromeClient = object : WebChromeClient() {
+                                                override fun onShowCustomView(
+                                                    view: View?,
+                                                    callback: CustomViewCallback?
+                                                ) {
+                                                    if (view == null) return
+                                                    customFullView?.let { container.removeView(it) }
+                                                    customFullView = view
+                                                    customViewCallback = callback
+                                                    container.addView(
+                                                        view,
+                                                        FrameLayout.LayoutParams(
+                                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                                        )
+                                                    )
+                                                }
+
+                                                override fun onHideCustomView() {
+                                                    customFullView?.let { container.removeView(it) }
+                                                    customFullView = null
+                                                    customViewCallback?.onCustomViewHidden()
+                                                    customViewCallback = null
+                                                }
+                                            }
+                                            webViewClient = object : WebViewClient() {
+                                                override fun onPageFinished(view: WebView?, url: String?) {
+                                                    isWebLoading = false
+                                                }
+
+                                                override fun shouldOverrideUrlLoading(
+                                                    view: WebView?,
+                                                    request: WebResourceRequest?
+                                                ): Boolean {
+                                                    val host = request?.url?.host?.lowercase().orEmpty()
+                                                    return !(host.endsWith("youtube.com") ||
+                                                        host.endsWith("youtu.be") ||
+                                                        host.endsWith("youtube-nocookie.com") ||
+                                                        host.endsWith("googlevideo.com") ||
+                                                        host.endsWith("ytimg.com"))
+                                                }
+                                            }
+                                            loadDataWithBaseURL(
+                                                "https://www.youtube-nocookie.com",
+                                                embedHtml,
+                                                "text/html",
+                                                "utf-8",
+                                                null
+                                            )
+                                        }
+                                        webViewRef = wv
+                                        container.addView(wv)
+                                        container
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                if (isWebLoading) {
+                                    CircularProgressIndicator(
+                                        color = Color(0xFFE50914),
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(18.dp)
+                                ) {
+                                    Text(
+                                        text = "Official trailer could not be auto-fetched right now.",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        color = Color(0xFFE4E4E7),
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        if (onResolveTrailer != null) {
+                                            Button(
+                                                onClick = { resolveAttempt++ },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Retry",
+                                                    fontFamily = PlusJakartaFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl))
+                                                    )
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF27272A)),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text(
+                                                text = "Search on YouTube",
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = Color.White
+                                            )
                                         }
                                     }
-                                    loadUrl(embedUrl)
-                                    webViewRef = this
                                 }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                color = Color(0xFFE50914),
-                                strokeWidth = 3.dp,
-                                modifier = Modifier.size(34.dp)
-                            )
+                            }
                         }
                     }
 
@@ -251,7 +412,11 @@ fun InAppTrailerDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Tap video for fullscreen / mute",
+                            text = if (resolvedVideoId != null) {
+                                "Direct TMDB Trailer • Tap video for controls"
+                            } else {
+                                "Powered by TMDB Trailer Lookup"
+                            },
                             fontFamily = PlusJakartaFontFamily,
                             fontSize = 11.sp,
                             color = Color(0xFF71717A)
@@ -286,6 +451,31 @@ fun InAppTrailerDialog(
     }
 }
 
+private fun buildDirectTrailerIframeHtml(videoId: String): String {
+    val safeId = videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(20)
+    val src = "https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1"
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+            <style>
+                html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+                iframe { position: fixed; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
+            </style>
+        </head>
+        <body>
+            <iframe
+                src="$src"
+                allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+                allowfullscreen
+                referrerpolicy="strict-origin-when-cross-origin">
+            </iframe>
+        </body>
+        </html>
+    """.trimIndent()
+}
+
 private fun extractYoutubeVideoId(raw: String): String? {
     val trimmed = raw.trim()
     if (trimmed.isBlank()) return null
@@ -296,10 +486,10 @@ private fun extractYoutubeVideoId(raw: String): String? {
     val host = uri.host?.lowercase().orEmpty()
     return when {
         host.contains("youtu.be") -> uri.lastPathSegment?.takeIf { it.length >= 6 }
-        host.contains("youtube.com") -> {
+        host.contains("youtube.com") || host.contains("youtube-nocookie.com") -> {
             uri.getQueryParameter("v")
                 ?: uri.pathSegments.let { segs ->
-                    val idx = segs.indexOfFirst { it == "embed" || it == "shorts" }
+                    val idx = segs.indexOfFirst { it == "embed" || it == "shorts" || it == "live" }
                     if (idx >= 0 && idx + 1 < segs.size) segs[idx + 1] else null
                 }
         }

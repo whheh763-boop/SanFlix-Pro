@@ -326,9 +326,18 @@ class TmdbRepository {
             ?: itunes?.language?.ifBlank { null }
             ?: "Hindi"
 
+        val resolvedTmdbId = imdbHit?.tmdbId?.ifBlank { null } ?: tvMaze?.tmdbId.orEmpty()
+        val resolvedTrailerKey = resolveTrailerKeySync(
+            title = finalTitle,
+            releaseYear = finalYear,
+            tmdbId = resolvedTmdbId,
+            isSeries = finalIsSeries,
+            apiKey = ""
+        ).orEmpty()
+
         return TmdbAutoFillResult(
             title = finalTitle,
-            tmdbId = imdbHit?.tmdbId?.ifBlank { null } ?: tvMaze?.tmdbId.orEmpty(),
+            tmdbId = resolvedTmdbId,
             synopsis = finalSynopsis,
             castCrew = finalCast,
             rating = finalRating.coerceIn(1.0, 10.0),
@@ -337,7 +346,7 @@ class TmdbRepository {
             episodesCount = tvMaze?.episodesCount ?: if (finalIsSeries) 8 else 0,
             posterUrl = finalPoster,
             backdropUrl = finalBackdrop,
-            trailerYoutubeId = "",
+            trailerYoutubeId = resolvedTrailerKey,
             tags = mergedTags,
             language = finalLang,
             isSeries = finalIsSeries,
@@ -364,6 +373,10 @@ class TmdbRepository {
                     else -> ""
                 }
             }
+        val trailerKey = extractYoutubeKeyFromTmdbHtml(html)
+            ?: fetchYoutubeKeyFromTmdbVideosPage(type, id)
+            ?: fetchYoutubeTrailerKeyFromYoutubeSearch(cleanTitle.ifBlank { ogTitle }, yearMatch ?: 0)
+            ?: ""
 
         return TmdbAutoFillResult(
             title = cleanTitle.ifBlank { ogTitle },
@@ -376,13 +389,223 @@ class TmdbRepository {
             episodesCount = if (type == "tv") 8 else 0,
             posterUrl = ogImage,
             backdropUrl = ogImage,
-            trailerYoutubeId = "",
+            trailerYoutubeId = trailerKey,
             tags = listOf(if (type == "tv") "Web Series" else "Movie"),
             language = "Hindi",
             isSeries = type == "tv",
             sourceLabel = "TMDB Web"
         )
     }
+
+    /**
+     * Automatically resolves an official YouTube Trailer Video ID (11-char key) for direct in-app playback:
+     * 1) TMDB API `/movie/{id}/videos` or `/tv/{id}/videos` (when TMDB API key is configured)
+     * 2) Zero-key TMDB public web page (`/movie|tv/{id}/videos?active_nav_item=Trailers`)
+     * 3) Zero-key live YouTube official trailer lookup
+     */
+    suspend fun fetchTrailerYoutubeKey(
+        title: String,
+        releaseYear: Int = 0,
+        tmdbId: String = "",
+        isSeries: Boolean = false,
+        runtimeApiKey: String = ""
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty() && tmdbId.isBlank()) return@withContext null
+        val apiKey = resolveEffectiveKey(runtimeApiKey)
+        resolveTrailerKeySync(
+            title = cleanTitle,
+            releaseYear = releaseYear,
+            tmdbId = tmdbId.trim(),
+            isSeries = isSeries,
+            apiKey = apiKey
+        )
+    }
+
+    private fun resolveTrailerKeySync(
+        title: String,
+        releaseYear: Int,
+        tmdbId: String,
+        isSeries: Boolean,
+        apiKey: String
+    ): String? {
+        // Tier 1: TMDB API when key is configured
+        if (apiKey.isNotEmpty()) {
+            val apiKeyHit = fetchTrailerKeyViaTmdbApi(
+                title = title,
+                releaseYear = releaseYear,
+                tmdbId = tmdbId,
+                isSeries = isSeries,
+                apiKey = apiKey
+            )
+            if (!apiKeyHit.isNullOrBlank()) return apiKeyHit
+        }
+
+        // Tier 2: Zero-key TMDB public web page scrape
+        val tmdbType = if (isSeries) "tv" else "movie"
+        val numericId = extractNumericTmdbId(tmdbId)
+            ?: searchTmdbPublicWebId(title, releaseYear, tmdbType)
+        if (!numericId.isNullOrBlank()) {
+            val webHit = fetchYoutubeKeyFromTmdbVideosPage(tmdbType, numericId)
+                ?: fetchYoutubeKeyFromTmdbVideosPage(if (tmdbType == "movie") "tv" else "movie", numericId)
+            if (!webHit.isNullOrBlank()) return webHit
+        }
+
+        // Tier 3: Zero-key live YouTube official trailer videoId resolver
+        if (title.isNotBlank()) {
+            return fetchYoutubeTrailerKeyFromYoutubeSearch(title, releaseYear)
+        }
+        return null
+    }
+
+    private fun fetchTrailerKeyViaTmdbApi(
+        title: String,
+        releaseYear: Int,
+        tmdbId: String,
+        isSeries: Boolean,
+        apiKey: String
+    ): String? {
+        var resolvedType = if (isSeries) "tv" else "movie"
+        var resolvedId: Int? = extractNumericTmdbId(tmdbId)?.toIntOrNull()
+
+        if (resolvedId == null) {
+            val imdbId = Regex("tt\\d{6,10}").find(tmdbId)?.value
+            if (imdbId != null) {
+                val found = fetchTmdbJson("$BASE_URL/find/$imdbId?external_source=imdb_id", apiKey)
+                val movieHits = found?.optJSONArray("movie_results")
+                val tvHits = found?.optJSONArray("tv_results")
+                if (!isSeries && movieHits != null && movieHits.length() > 0) {
+                    resolvedType = "movie"
+                    resolvedId = movieHits.optJSONObject(0)?.optInt("id")
+                } else if (tvHits != null && tvHits.length() > 0) {
+                    resolvedType = "tv"
+                    resolvedId = tvHits.optJSONObject(0)?.optInt("id")
+                } else if (movieHits != null && movieHits.length() > 0) {
+                    resolvedType = "movie"
+                    resolvedId = movieHits.optJSONObject(0)?.optInt("id")
+                }
+            }
+        }
+
+        if (resolvedId == null && title.isNotBlank()) {
+            val yearParam = if (releaseYear > 1900) {
+                if (isSeries) "&first_air_date_year=$releaseYear" else "&year=$releaseYear"
+            } else {
+                ""
+            }
+            val searchJson = fetchTmdbJson(
+                "$BASE_URL/search/$resolvedType?query=${encode(title)}$yearParam&include_adult=true",
+                apiKey
+            ) ?: fetchTmdbJson(
+                "$BASE_URL/search/multi?query=${encode(title)}&include_adult=true",
+                apiKey
+            )
+            val results = searchJson?.optJSONArray("results")
+            if (results != null && results.length() > 0) {
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val id = item.optInt("id", 0)
+                    if (id > 0) {
+                        val mediaType = item.optString("media_type")
+                        if (mediaType == "movie" || mediaType == "tv") {
+                            resolvedType = mediaType
+                        }
+                        resolvedId = id
+                        break
+                    }
+                }
+            }
+        }
+
+        val finalId = resolvedId ?: return null
+        val videosJson = fetchTmdbJson("$BASE_URL/$resolvedType/$finalId/videos", apiKey)
+            ?: fetchTmdbJson("$BASE_URL/${if (resolvedType == "movie") "tv" else "movie"}/$finalId/videos", apiKey)
+            ?: return null
+        val results = videosJson.optJSONArray("results") ?: return null
+
+        var officialTrailer: String? = null
+        var anyTrailer: String? = null
+        var anyTeaser: String? = null
+        var anyYoutube: String? = null
+
+        for (i in 0 until results.length()) {
+            val v = results.optJSONObject(i) ?: continue
+            if (!v.optString("site").equals("YouTube", ignoreCase = true)) continue
+            val key = v.optString("key").trim()
+            if (!isValidYoutubeKey(key)) continue
+            val type = v.optString("type").lowercase()
+            val official = v.optBoolean("official", false)
+            when {
+                type == "trailer" && official -> {
+                    officialTrailer = key
+                    break
+                }
+                type == "trailer" && anyTrailer == null -> anyTrailer = key
+                type == "teaser" && anyTeaser == null -> anyTeaser = key
+                anyYoutube == null -> anyYoutube = key
+            }
+        }
+        return officialTrailer ?: anyTrailer ?: anyTeaser ?: anyYoutube
+    }
+
+    private fun extractNumericTmdbId(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        if (clean.all { it.isDigit() }) return clean
+        return Regex("themoviedb\\.org/(?:movie|tv)/(\\d+)").find(clean)?.groupValues?.getOrNull(1)
+    }
+
+    private fun searchTmdbPublicWebId(title: String, releaseYear: Int, preferredType: String): String? {
+        if (title.isBlank()) return null
+        val q = if (releaseYear > 1900) "$title $releaseYear" else title
+        val html = fetchText("https://www.themoviedb.org/search/$preferredType?query=${encode(q)}")
+            ?: fetchText("https://www.themoviedb.org/search?query=${encode(title)}")
+            ?: return null
+        val preferredMatch = Regex("""href="/$preferredType/(\d+)""").find(html)?.groupValues?.getOrNull(1)
+        if (!preferredMatch.isNullOrBlank()) return preferredMatch
+        return Regex("""href="/(?:movie|tv)/(\d+)""").find(html)?.groupValues?.getOrNull(1)
+    }
+
+    private fun fetchYoutubeKeyFromTmdbVideosPage(type: String, numericId: String): String? {
+        val trailersHtml = fetchText("https://www.themoviedb.org/$type/$numericId/videos?active_nav_item=Trailers")
+        extractYoutubeKeyFromTmdbHtml(trailersHtml.orEmpty())?.let { return it }
+        val mainHtml = fetchText("https://www.themoviedb.org/$type/$numericId")
+        return extractYoutubeKeyFromTmdbHtml(mainHtml.orEmpty())
+    }
+
+    private fun extractYoutubeKeyFromTmdbHtml(html: String): String? {
+        if (html.isBlank()) return null
+        val patterns = listOf(
+            Regex("""data-site=["']YouTube["'][^>]*data-id=["']([A-Za-z0-9_-]{11})["']""", RegexOption.IGNORE_CASE),
+            Regex("""data-id=["']([A-Za-z0-9_-]{11})["'][^>]*data-site=["']YouTube["']""", RegexOption.IGNORE_CASE),
+            Regex("""class=["'][^"']*play_trailer[^"']*["'][^>]*data-id=["']([A-Za-z0-9_-]{11})["']""", RegexOption.IGNORE_CASE),
+            Regex("""youtube\.com/(?:watch\?v=|embed/)([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE),
+            Regex("""youtu\.be/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
+        )
+        for (regex in patterns) {
+            val key = regex.find(html)?.groupValues?.getOrNull(1)
+            if (key != null && isValidYoutubeKey(key)) return key
+        }
+        return null
+    }
+
+    private fun fetchYoutubeTrailerKeyFromYoutubeSearch(title: String, releaseYear: Int): String? {
+        val query = buildString {
+            append(title.trim())
+            if (releaseYear > 1900) {
+                append(' ')
+                append(releaseYear)
+            }
+            append(" official trailer")
+        }
+        val html = fetchText("https://www.youtube.com/results?search_query=${encode(query)}") ?: return null
+        val match = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""").find(html)
+        val key = match?.groupValues?.getOrNull(1)
+        return key?.takeIf { isValidYoutubeKey(it) }
+    }
+
+    private fun isValidYoutubeKey(key: String): Boolean =
+        key.matches(Regex("^[A-Za-z0-9_-]{11}$"))
 
     private fun fetchImdbSuggestion(query: String, preferSeries: Boolean): TmdbAutoFillResult? {
         val encoded = encode(query.lowercase()).replace("+", "%20")
@@ -560,45 +783,85 @@ class TmdbRepository {
         }
 
     suspend fun validateStreamUrl(urlString: String): StreamValidationResult = withContext(Dispatchers.IO) {
-        val clean = urlString.trim()
-        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+        val clean = com.example.player.StreamLinkResolver.sanitizeInputUrl(urlString)
+        if (clean.isEmpty()) {
             return@withContext StreamValidationResult(
                 isReachable = false,
                 statusCode = 0,
                 contentType = "",
-                message = "Invalid URL — must start with https://"
+                message = "Invalid URL — paste a valid https:// stream, CDN, or embed link"
             )
         }
+        val resolved = com.example.player.StreamLinkResolver.classify(clean)
+        if (resolved.isLikelyExpired) {
+            return@withContext StreamValidationResult(
+                isReachable = false,
+                statusCode = 403,
+                contentType = "",
+                message = "Signed CDN Link Expired (X-Amz-Expires elapsed) — generate a fresh URL"
+            )
+        }
+        val targetUrl = resolved.url.ifBlank { clean }
+        val browserUa = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         var connection: HttpURLConnection? = null
         try {
-            connection = (URL(clean).openConnection() as HttpURLConnection).apply {
-                requestMethod = "HEAD"
+            // Presigned S3 / Cloudflare R2 / Google Drive URLs require GET with Range (HEAD often returns 403).
+            val startWithRangeGet = com.example.player.StreamLinkResolver.isPresignedCloudUrl(targetUrl) ||
+                resolved.kind == com.example.player.StreamLinkKind.SIGNED_CDN_DIRECT ||
+                resolved.kind == com.example.player.StreamLinkKind.GOOGLE_DRIVE_DIRECT
+
+            connection = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = if (startWithRangeGet) "GET" else "HEAD"
                 instanceFollowRedirects = true
-                connectTimeout = 7_000
-                readTimeout = 7_000
-                setRequestProperty("User-Agent", "SanFlix-Pro/1.0")
+                connectTimeout = 9_000
+                readTimeout = 9_000
+                setRequestProperty("User-Agent", browserUa)
+                setRequestProperty("Accept", "*/*")
+                if (startWithRangeGet) {
+                    setRequestProperty("Range", "bytes=0-1")
+                }
             }
             var code = connection.responseCode
             var contentType = connection.contentType.orEmpty()
-            if (code == 405 || code == 403) {
+            if (!startWithRangeGet && (code == 400 || code == 403 || code == 405 || code == 501)) {
                 connection.disconnect()
-                connection = (URL(clean).openConnection() as HttpURLConnection).apply {
+                connection = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     instanceFollowRedirects = true
-                    connectTimeout = 7_000
-                    readTimeout = 7_000
+                    connectTimeout = 9_000
+                    readTimeout = 9_000
                     setRequestProperty("Range", "bytes=0-1024")
-                    setRequestProperty("User-Agent", "SanFlix-Pro/1.0")
+                    setRequestProperty("User-Agent", browserUa)
+                    setRequestProperty("Accept", "*/*")
                 }
                 code = connection.responseCode
                 contentType = connection.contentType.orEmpty()
             }
-            val ok = code in 200..399
+            val ctLower = contentType.lowercase()
+            val isHtmlResponse = ctLower.contains("text/html")
+            val isOk = code in 200..399
+            val isCloudflareProtectedEmbed = (code == 403 || code == 503) &&
+                resolved.kind == com.example.player.StreamLinkKind.WEB_EMBED
+            val isGoogleDrive = resolved.kind == com.example.player.StreamLinkKind.GOOGLE_DRIVE_DIRECT
+
+            val statusMessage = when {
+                isOk && isGoogleDrive && isHtmlResponse ->
+                    "Google Drive Ready (Large File • Auto-Fallback to Drive Web Player)"
+                isOk && isGoogleDrive ->
+                    "Google Drive Direct Stream Ready (HTTP $code)"
+                isOk && isHtmlResponse -> "Web Embed Ready (HTTP $code)"
+                isOk -> "${resolved.badgeLabel} Ready (HTTP $code)"
+                isCloudflareProtectedEmbed -> "Web Embed Page (Plays inside WebView • HTTP $code)"
+                code == 403 && isGoogleDrive -> "Google Drive Private or Rate-Limited (Set 'Anyone with the link' • HTTP 403)"
+                code == 403 && startWithRangeGet -> "Signed CDN Expired or Forbidden (HTTP 403)"
+                else -> "Unreachable (HTTP $code)"
+            }
+
             StreamValidationResult(
-                isReachable = ok,
+                isReachable = isOk || isCloudflareProtectedEmbed,
                 statusCode = code,
                 contentType = contentType,
-                message = if (ok) "Active (HTTP $code)" else "Unreachable (HTTP $code)"
+                message = statusMessage
             )
         } catch (err: Exception) {
             StreamValidationResult(

@@ -71,6 +71,8 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -447,6 +449,7 @@ internal fun SanFlixHomeTopHeader(
     onNotificationsClick: () -> Unit,
     onVoiceSearchClick: () -> Unit,
     onResumeLatestClick: () -> Unit,
+    onAiMagicClick: () -> Unit = {},
     onSearchSubmit: () -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
@@ -569,6 +572,39 @@ internal fun SanFlixHomeTopHeader(
                         contentDescription = "Search",
                         tint = if (isSearchActive) Color.White else HomeDesignColors.TextZinc300,
                         modifier = Modifier.size(17.dp)
+                    )
+                }
+
+                // Gemini AI Magic button right beside Search
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .shadow(
+                            elevation = 8.dp,
+                            shape = CircleShape,
+                            ambientColor = Color(0xFF8B5CF6),
+                            spotColor = Color(0xFF4F8CFF)
+                        )
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    Color(0xFF4F8CFF),
+                                    Color(0xFF9B6BFF),
+                                    Color(0xFFE50914)
+                                )
+                            )
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                        .testTag("home_ai_magic_button")
+                        .bounceClick(0.90f, onClick = onAiMagicClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_gemini_ai_magic),
+                        contentDescription = "Gemini AI Magic",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
 

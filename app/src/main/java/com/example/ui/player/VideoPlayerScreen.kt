@@ -50,17 +50,20 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Speed
@@ -124,7 +127,7 @@ private val PlayerAmber = Color(0xFFF59E0B)
 private val PlayerSheetBg = Color(0xFF111116)
 
 private enum class PlayerSheetType {
-    NONE, QUALITY, SPEED, TRACKS, SCREEN_MODE, ULTRA_BOOST_UNLOCK, CAST, SLEEP_TIMER, PIP_CHOICE
+    NONE, SERVERS, QUALITY, SPEED, TRACKS, SCREEN_MODE, ULTRA_BOOST_UNLOCK, CAST, SLEEP_TIMER, PIP_CHOICE
 }
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
@@ -315,9 +318,17 @@ fun VideoPlayerScreen(
         }
     }
 
+    LaunchedEffect(controller.failoverNotice) {
+        val notice = controller.failoverNotice
+        if (!notice.isNullOrBlank()) {
+            hudLabel = notice
+            delay(2_600L)
+            controller.clearFailoverNotice()
+        }
+    }
     LaunchedEffect(hudLabel) {
         if (hudLabel != null) {
-            delay(1100L)
+            delay(1_800L)
             hudLabel = null
         }
     }
@@ -362,7 +373,221 @@ fun VideoPlayerScreen(
             .background(Color.Black)
             .testTag("video_player_screen")
     ) {
-        if (controller.isAudioOnlyMode && !isInPipMode) {
+        if (controller.isWebEmbedMode && !controller.activeEmbedUrl.isNullOrBlank()) {
+            var webLoading by remember(controller.activeEmbedUrl, controller.embedReloadToken) {
+                mutableStateOf(true)
+            }
+            var webError by remember(controller.activeEmbedUrl, controller.embedReloadToken) {
+                mutableStateOf<String?>(null)
+            }
+            var embedBarExpanded by remember { mutableStateOf(true) }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .testTag("player_web_embed_container")
+            ) {
+                WebEmbedVideoView(
+                    url = controller.activeEmbedUrl!!,
+                    reloadToken = controller.embedReloadToken,
+                    onLoadingChanged = { loading ->
+                        webLoading = loading
+                        if (loading) webError = null
+                    },
+                    onError = { msg -> webError = msg },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = if (embedBarExpanded && !isInPipMode) 56.dp else 0.dp)
+                )
+
+                if (webLoading && webError == null) {
+                    CircularProgressIndicator(
+                        color = PlayerCrimson,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(42.dp)
+                    )
+                }
+
+                if (webError != null) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = PlayerSheetBg.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, PlayerCrimson.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Embed Player Notice",
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = Color.White
+                            )
+                            Text(
+                                text = webError.orEmpty(),
+                                fontSize = 12.sp,
+                                color = Color(0xFFD4D4D8),
+                                textAlign = TextAlign.Center
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (controller.serverOptions.size > 1) {
+                                    OutlinedButton(
+                                        onClick = { activeSheet = PlayerSheetType.SERVERS },
+                                        border = BorderStroke(1.dp, PlayerAmber.copy(alpha = 0.7f))
+                                    ) {
+                                        Text("Switch Server", color = PlayerAmber, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Button(
+                                    onClick = { controller.reloadWebEmbed() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = PlayerCrimson)
+                                ) {
+                                    Text("Reload", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!isInPipMode) {
+                    if (embedBarExpanded) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.Black.copy(alpha = 0.92f))
+                                .statusBarsPadding()
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .align(Alignment.TopCenter),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = exitPlayer,
+                                modifier = Modifier.testTag("embed_player_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Exit embed player",
+                                    tint = Color.White
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = request.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${controller.activeServerOption?.label ?: "Server 1"} • Web Embed",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PlayerAmber,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                onClick = { activeSheet = PlayerSheetType.SERVERS },
+                                shape = RoundedCornerShape(10.dp),
+                                color = PlayerCrimson.copy(alpha = 0.24f),
+                                border = BorderStroke(1.dp, PlayerCrimsonBright),
+                                modifier = Modifier.testTag("embed_player_servers_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Dns,
+                                        contentDescription = "Switch server",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (controller.serverOptions.size > 1) {
+                                            "Servers (${controller.serverOptions.size})"
+                                        } else {
+                                            "Servers"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { controller.reloadWebEmbed() },
+                                modifier = Modifier.testTag("embed_player_reload_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = "Reload embed player",
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(
+                                onClick = toggleOrientation,
+                                modifier = Modifier.testTag("embed_player_rotate_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ScreenRotation,
+                                    contentDescription = "Rotate screen",
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(
+                                onClick = { embedBarExpanded = false },
+                                modifier = Modifier.testTag("embed_player_hide_bar_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Fullscreen,
+                                    contentDescription = "Hide top bar for full screen",
+                                    tint = Color.White.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            onClick = { embedBarExpanded = true },
+                            shape = RoundedCornerShape(50),
+                            color = Color.Black.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .statusBarsPadding()
+                                .padding(top = 8.dp, end = 10.dp)
+                                .testTag("embed_player_show_bar_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Dns,
+                                    contentDescription = "Show player controls",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Controls",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (controller.isAudioOnlyMode && !isInPipMode) {
             AudioOnlyPlayerOverlay(
                 request = request,
                 controller = controller,
@@ -487,7 +712,7 @@ fun VideoPlayerScreen(
                             textAlign = TextAlign.Center
                         )
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedButton(
@@ -495,6 +720,15 @@ fun VideoPlayerScreen(
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
                             ) {
                                 Text("Back", color = Color.White)
+                            }
+                            if (controller.serverOptions.size > 1) {
+                                OutlinedButton(
+                                    onClick = { activeSheet = PlayerSheetType.SERVERS },
+                                    border = BorderStroke(1.dp, PlayerAmber.copy(alpha = 0.7f)),
+                                    modifier = Modifier.testTag("player_error_switch_server_button")
+                                ) {
+                                    Text("Servers", color = PlayerAmber, fontWeight = FontWeight.Bold)
+                                }
                             }
                             Button(
                                 onClick = { controller.retryCurrentStream() },
@@ -504,7 +738,44 @@ fun VideoPlayerScreen(
                                 ),
                                 modifier = Modifier.testTag("player_retry_button")
                             ) {
-                                Text("Retry Stream", fontWeight = FontWeight.Bold)
+                                Text("Retry", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (controller.activeServerOption != null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { controller.openCurrentServerInWebEmbed() },
+                                    border = BorderStroke(1.dp, Color(0xFF60A5FA).copy(alpha = 0.65f)),
+                                    modifier = Modifier.testTag("player_error_web_embed_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Language,
+                                        contentDescription = null,
+                                        tint = Color(0xFF93C5FD),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Web Player", color = Color(0xFFBFDBFE), fontWeight = FontWeight.SemiBold)
+                                }
+                                if (controller.isCodecUnsupportedError) {
+                                    OutlinedButton(
+                                        onClick = { controller.playActiveServerAudioOnlyFallback() },
+                                        border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.7f)),
+                                        modifier = Modifier.testTag("player_error_audio_mode_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Headphones,
+                                            contentDescription = null,
+                                            tint = Color(0xFF6EE7B7),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Audio Mode", color = Color(0xFFA7F3D0), fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         }
                     }
@@ -961,6 +1232,22 @@ fun VideoPlayerScreen(
                                 }
                             }
 
+                            // Multi-Server Switcher Chip (Direct CDN / MKV / HLS / Web Embed)
+                            PlayerControlChip(
+                                icon = Icons.Filled.Dns,
+                                label = if (controller.serverOptions.size > 1) {
+                                    "Server ${controller.activeServerIndex + 1}/${controller.serverOptions.size}"
+                                } else {
+                                    controller.activeServerOption?.detectedContainer
+                                        ?.takeIf { it.isNotBlank() && it != "AUTO" }
+                                        ?.let { "Server • $it" }
+                                        ?: "Servers"
+                                },
+                                highlighted = controller.serverOptions.size > 1,
+                                onClick = { activeSheet = PlayerSheetType.SERVERS },
+                                tag = "player_servers_chip"
+                            )
+
                             // Direct In-App Floating PiP Chip
                             PlayerControlChip(
                                 icon = Icons.Filled.PictureInPictureAlt,
@@ -1075,6 +1362,113 @@ fun VideoPlayerScreen(
             contentColor = Color.White
         ) {
             when (activeSheet) {
+                PlayerSheetType.SERVERS -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Switch Stream Server",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Direct CDN (R2/S3/MKV/MP4), HLS/DASH & Web Embed links supported with auto-failover.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFA1A1AA)
+                        )
+                        controller.serverOptions.forEachIndexed { idx, opt ->
+                            val isSelected = idx == controller.activeServerIndex
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        controller.switchServer(idx)
+                                        activeSheet = PlayerSheetType.NONE
+                                    }
+                                    .testTag("player_server_option_$idx"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) PlayerCrimson.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) PlayerCrimson else Color.White.copy(alpha = 0.12f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = opt.label,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = if (isSelected) PlayerCrimsonBright else Color.White
+                                        )
+                                        Text(
+                                            text = opt.badgeLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (opt.kind.isWebEmbed) Color(0xFF93C5FD) else Color(0xFF34D399)
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = PlayerCrimson
+                                        ) {
+                                            Text(
+                                                text = if (controller.isWebEmbedMode) "EMBED" else "ACTIVE",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 9.sp
+                                                ),
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!controller.isWebEmbedMode && controller.activeServerOption != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    controller.openCurrentServerInWebEmbed()
+                                    activeSheet = PlayerSheetType.NONE
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("player_force_web_embed_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFF60A5FA).copy(alpha = 0.55f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Language,
+                                    contentDescription = null,
+                                    tint = Color(0xFF93C5FD),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Open Active Link in Web Embed Player",
+                                    color = Color(0xFFBFDBFE),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+                }
+
                 PlayerSheetType.CAST -> {
                     PlayerCastSheetContent(
                         request = request,

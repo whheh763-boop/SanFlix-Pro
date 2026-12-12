@@ -85,7 +85,6 @@ fun HomeAlertsBottomSheet(
     onToggleSeriesAndEpisodes: (Boolean) -> Unit = {},
     onToggleLiveTvUpdates: (Boolean) -> Unit = {},
     onToggleAppUpdates: (Boolean) -> Unit = {},
-    onSendTestNotification: () -> Unit = {},
     onNotificationClicked: (AdminNotificationItem) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -95,7 +94,6 @@ fun HomeAlertsBottomSheet(
         mutableStateOf(NotificationTopicManager.hasNotificationPermission(context))
     }
     var permissionDeniedOnce by remember { mutableStateOf(false) }
-    var pendingTestAfterGrant by remember { mutableStateOf(false) }
     var showCategoryPrefs by remember { mutableStateOf(true) }
     val effectivePush = pushEnabled && hasPermission
 
@@ -105,12 +103,6 @@ fun HomeAlertsBottomSheet(
         hasPermission = granted || NotificationTopicManager.hasNotificationPermission(context)
         if (!granted) permissionDeniedOnce = true
         onTogglePush(granted)
-        if (granted && pendingTestAfterGrant) {
-            pendingTestAfterGrant = false
-            onSendTestNotification()
-        } else {
-            pendingTestAfterGrant = false
-        }
     }
 
     ModalBottomSheet(
@@ -319,66 +311,6 @@ fun HomeAlertsBottomSheet(
                             enabled = effectivePush,
                             testTag = "pref_notify_app_updates",
                             onCheckedChange = onToggleAppUpdates
-                        )
-                    }
-                }
-            }
-
-            // One-tap native Android notification preview bar
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color.White.copy(alpha = 0.045f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "Native Android Notification Preview",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "Expandable shade alert with WATCH NOW & LATER actions",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontSize = 11.sp,
-                            color = Color(0xFFA3A3A3)
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !NotificationTopicManager.hasNotificationPermission(context)
-                            ) {
-                                pendingTestAfterGrant = true
-                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                if (!pushEnabled) onTogglePush(true)
-                                onSendTestNotification()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("alerts_sheet_test_notification_button")
-                    ) {
-                        Text(
-                            text = "Test Alert",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp,
-                            color = Color.White
                         )
                     }
                 }

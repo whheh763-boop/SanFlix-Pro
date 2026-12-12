@@ -64,7 +64,8 @@ class SanFlixViewModel(
     private val currentUserId: String?,
     private val currentUserEmail: String?,
     private val currentUserDisplayName: String,
-    private val currentUserEmailVerified: Boolean = false
+    private val currentUserEmailVerified: Boolean = false,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
     companion object {
@@ -80,6 +81,7 @@ class SanFlixViewModel(
         currentUserEmail.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
 
     private val tmdbRepository = TmdbRepository()
+    private val trailerKeyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val liveTvFeedRepository = LiveTvFeedRepository()
     private val _dynamicOfficialLiveChannels = MutableStateFlow(DefaultLiveTvCatalog.verifiedOfficialChannels)
     private val localMyList = MutableStateFlow<List<MyListEntry>>(emptyList())
@@ -1055,33 +1057,36 @@ class SanFlixViewModel(
         }
     }
 
-    fun saveWhatsAppSupportConfig(
-        whatsappNumber: String,
-        whatsappMessage: String,
+    fun saveTikTokSupportConfig(
+        tiktokUrl: String,
+        supportMessage: String,
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            val digits = whatsappNumber.filter { it.isDigit() }
-            if (digits.isEmpty()) {
-                onResult(false, "Enter a valid WhatsApp number with country code")
+            val cleanUrl = tiktokUrl.trim()
+            if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
+                onResult(false, "Enter a valid https:// TikTok profile link")
                 return@launch
             }
-            val cleanMsg = whatsappMessage.trim().ifBlank { "Hello SanFlix-Pro Support, I need help." }
+            val extractedHandle = Regex("@[A-Za-z0-9._]+").find(cleanUrl)?.value
+                ?: SupportConfig.DEFAULT_TIKTOK_HANDLE
+            val cleanMsg = supportMessage.trim().ifBlank { SupportConfig.DEFAULT_SUPPORT_MESSAGE }
             localAdminCms.saveSupportConfig(
                 SupportConfig(
-                    whatsappNumber = digits,
-                    whatsappMessage = cleanMsg,
+                    tiktokUrl = cleanUrl,
+                    tiktokHandle = extractedHandle,
+                    supportMessage = cleanMsg,
                     updatedAt = Timestamp.now()
                 )
             )
             val syncedCloud = if (isAdminUser && isFirebaseConfigured) {
-                repository.saveWhatsAppSupportConfig(digits, cleanMsg).isSuccess
+                repository.saveTikTokSupportConfig(cleanUrl, extractedHandle, cleanMsg).isSuccess
             } else {
                 false
             }
             onResult(
                 true,
-                if (syncedCloud) "WhatsApp support saved to Firebase" else "WhatsApp support saved"
+                if (syncedCloud) "TikTok support saved to Firebase" else "TikTok support saved"
             )
         }
     }
@@ -1209,7 +1214,8 @@ class SanFlixViewModel(
                 after = afterSnapshot
             )
 
-            if (autoAlert != null) {
+            var nativeAlertPosted = false
+            if (pkg.autoPushAlert && autoAlert != null) {
                 if (cloudDocId != null) {
                     repository.publishAdminNotification(
                         title = autoAlert.title,
@@ -1234,15 +1240,40 @@ class SanFlixViewModel(
                         eventKey = autoAlert.eventKey
                     )
                 }
+
+                // Trigger native Android notification immediately on publish (with strict dedup claim
+                // so the live Firestore listener will never fire a duplicate for the same upload).
+                val ctx = appContext
+                if (ctx != null && NotificationTopicManager.hasNotificationPermission(ctx)) {
+                    val claimed = localPrefs.tryClaimNotifiedEventKey(autoAlert.eventKey)
+                    if (claimed) {
+                        nativeAlertPosted = NotificationTopicManager.showYouTubeStyleAlert(
+                            context = ctx.applicationContext,
+                            notificationId = autoAlert.eventKey.hashCode(),
+                            title = autoAlert.title,
+                            body = autoAlert.message,
+                            posterUrl = autoAlert.posterUrl,
+                            deepLinkType = autoAlert.type.deepLinkType,
+                            targetId = autoAlert.targetId,
+                            seasonNumber = autoAlert.seasonNumber,
+                            episodeNumber = autoAlert.episodeNumber,
+                            eventKey = autoAlert.eventKey
+                        )
+                    }
+                }
             }
 
             val actionVerb = if (pkg.editDocId.isNotBlank()) "Updated" else "Published"
-            val notifSuffix = if (autoAlert != null) " • Alert triggered" else ""
+            val notifSuffix = when {
+                nativeAlertPosted -> " • Push alert sent"
+                pkg.autoPushAlert && autoAlert != null -> " • Alert queued"
+                else -> ""
+            }
             val message = when {
                 cloudDocId != null -> "$actionVerb \"${pkg.title.trim()}\" live to Firebase Cloud$notifSuffix"
-                cloudFailureReason != null -> "Saved locally (Firebase error: $cloudFailureReason)"
-                !isFirebaseConfigured -> "Saved locally (Firebase not configured in build)"
-                else -> "Saved on this device only — tap Connect Firebase above to save permanently"
+                cloudFailureReason != null -> "Saved locally (Firebase error: $cloudFailureReason)$notifSuffix"
+                !isFirebaseConfigured -> "Saved locally (Firebase not configured in build)$notifSuffix"
+                else -> "Saved on this device$notifSuffix — tap Connect Firebase above for cloud sync"
             }
             onResult(true, message)
         }
@@ -1372,6 +1403,24 @@ class SanFlixViewModel(
             preferSeries = preferSeries,
             runtimeApiKey = localPreferences.value.tmdbApiKeyOverride
         )
+    }
+
+    suspend fun resolveTrailerForTitle(title: CatalogTitle): String? {
+        val existing = title.trailerYoutubeId.trim()
+        if (existing.isNotBlank()) return existing
+        val cacheKey = title.id.ifBlank { "${title.title}_${title.releaseYear}" }
+        trailerKeyCache[cacheKey]?.let { return it }
+        val fetched = tmdbRepository.fetchTrailerYoutubeKey(
+            title = title.title,
+            releaseYear = title.releaseYear,
+            tmdbId = title.tmdbId,
+            isSeries = title.series,
+            runtimeApiKey = localPreferences.value.tmdbApiKeyOverride
+        )
+        if (!fetched.isNullOrBlank()) {
+            trailerKeyCache[cacheKey] = fetched
+        }
+        return fetched
     }
 
     suspend fun validateStreamUrl(url: String): StreamValidationResult {

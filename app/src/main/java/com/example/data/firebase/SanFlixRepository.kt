@@ -116,23 +116,31 @@ class SanFlixRepository(
                     trySend(SupportConfig())
                     return@addSnapshotListener
                 }
-                val number = (data["whatsapp_number"] as? String
-                    ?: data["whatsappNumber"] as? String)
-                    .orEmpty()
-                    .filter { it.isDigit() }
-                val message = (data["whatsapp_message"] as? String
-                    ?: data["whatsappMessage"] as? String)
+                val tiktokUrl = (data["tiktok_url"] as? String
+                    ?: data["tiktokUrl"] as? String)
                     .orEmpty()
                     .trim()
-                    .ifBlank { "Hello SanFlix-Pro Support, I need help." }
+                    .takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+                    ?: SupportConfig.DEFAULT_TIKTOK_URL
+                val tiktokHandle = (data["tiktok_handle"] as? String
+                    ?: data["tiktokHandle"] as? String)
+                    .orEmpty()
+                    .trim()
+                    .ifBlank { SupportConfig.DEFAULT_TIKTOK_HANDLE }
+                val message = (data["support_message"] as? String
+                    ?: data["supportMessage"] as? String)
+                    .orEmpty()
+                    .trim()
+                    .ifBlank { SupportConfig.DEFAULT_SUPPORT_MESSAGE }
                 val updatedAt = snapshot.getTimestamp(
                     "updatedAt",
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
                 trySend(
                     SupportConfig(
-                        whatsappNumber = number,
-                        whatsappMessage = message,
+                        tiktokUrl = tiktokUrl,
+                        tiktokHandle = tiktokHandle,
+                        supportMessage = message,
                         updatedAt = updatedAt
                     )
                 )
@@ -672,17 +680,24 @@ class SanFlixRepository(
             }
             val serializedEpisodes = pkg.episodes.mapIndexed { idx, ep ->
                 mapOf(
-                    "number" to ep.number.coerceAtLeast(idx + 1),
+                    "number" to ep.number.coerceAtLeast(1),
                     "season" to ep.season.coerceAtLeast(1),
-                    "title" to ep.title.ifBlank { "Episode ${idx + 1}" },
+                    "title" to ep.title.ifBlank { "Episode ${ep.number.coerceAtLeast(idx + 1)}" },
                     "durationLabel" to ep.durationLabel.ifBlank { "42m" },
                     "synopsis" to ep.synopsis,
                     "streamUrl" to ep.streamUrl.trim(),
+                    "backupStreamUrl" to ep.backupStreamUrl.trim(),
                     "downloadUrl" to ep.downloadUrl.trim()
                 )
             }
 
+            val firstEpisodeStream = pkg.episodes
+                .firstOrNull { it.streamUrl.isNotBlank() || it.backupStreamUrl.isNotBlank() }
+                ?.let { it.streamUrl.trim().ifBlank { it.backupStreamUrl.trim() } }
+                .orEmpty()
+
             val primaryStream = pkg.server1Url.trim()
+                .ifBlank { firstEpisodeStream }
                 .ifBlank { pkg.downloadHdr.trim() }
                 .ifBlank { pkg.download1080p.trim() }
                 .ifBlank { pkg.download720p.trim() }
@@ -932,15 +947,18 @@ class SanFlixRepository(
             .await()
     }
 
-    suspend fun saveWhatsAppSupportConfig(
-        whatsappNumber: String,
-        whatsappMessage: String
+    suspend fun saveTikTokSupportConfig(
+        tiktokUrl: String,
+        tiktokHandle: String,
+        supportMessage: String
     ): Result<Unit> = runFirestoreCatching(OperationType.WRITE, "admin_config/support") { firestore ->
-        val digitsOnly = whatsappNumber.filter { it.isDigit() }
-        val cleanMsg = whatsappMessage.trim().ifBlank { "Hello SanFlix-Pro Support, I need help." }
+        val cleanUrl = tiktokUrl.trim().ifBlank { SupportConfig.DEFAULT_TIKTOK_URL }
+        val cleanHandle = tiktokHandle.trim().ifBlank { SupportConfig.DEFAULT_TIKTOK_HANDLE }
+        val cleanMsg = supportMessage.trim().ifBlank { SupportConfig.DEFAULT_SUPPORT_MESSAGE }
         val payload = mapOf(
-            "whatsapp_number" to digitsOnly,
-            "whatsapp_message" to cleanMsg,
+            "tiktok_url" to cleanUrl,
+            "tiktok_handle" to cleanHandle,
+            "support_message" to cleanMsg,
             "updatedAt" to FieldValue.serverTimestamp()
         )
         firestore.collection("admin_config")
@@ -990,6 +1008,8 @@ class SanFlixRepository(
                 streamUrl = (map["streamUrl"] as? String
                     ?: map["stream_url"] as? String
                     ?: map["video_url"] as? String).orEmpty(),
+                backupStreamUrl = (map["backupStreamUrl"] as? String
+                    ?: map["backup_stream_url"] as? String).orEmpty(),
                 downloadUrl = (map["downloadUrl"] as? String
                     ?: map["download_url"] as? String).orEmpty()
             )

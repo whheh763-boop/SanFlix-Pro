@@ -614,9 +614,9 @@ internal fun AdminAppUpdateTab(
         releaseNotes: String,
         onResult: (Boolean, String) -> Unit
     ) -> Unit,
-    onSaveWhatsAppSupport: (
-        whatsappNumber: String,
-        whatsappMessage: String,
+    onSaveTikTokSupport: (
+        tiktokUrl: String,
+        supportMessage: String,
         onResult: (Boolean, String) -> Unit
     ) -> Unit,
     onToast: (String) -> Unit
@@ -636,9 +636,9 @@ internal fun AdminAppUpdateTab(
     var interstitialId by remember { mutableStateOf(adsConfig.interstitialPlacementId) }
     var isSavingAds by remember { mutableStateOf(false) }
 
-    var waNumber by remember { mutableStateOf(supportConfig.whatsappNumber) }
-    var waMessage by remember { mutableStateOf(supportConfig.whatsappMessage) }
-    var isSavingWa by remember { mutableStateOf(false) }
+    var tiktokUrl by remember { mutableStateOf(supportConfig.tiktokUrl) }
+    var supportMessage by remember { mutableStateOf(supportConfig.supportMessage) }
+    var isSavingSupport by remember { mutableStateOf(false) }
 
     LaunchedEffect(appUpdateConfig) {
         if (appUpdateConfig != null) {
@@ -658,8 +658,8 @@ internal fun AdminAppUpdateTab(
     }
 
     LaunchedEffect(supportConfig) {
-        if (supportConfig.whatsappNumber.isNotBlank()) waNumber = supportConfig.whatsappNumber
-        if (supportConfig.whatsappMessage.isNotBlank()) waMessage = supportConfig.whatsappMessage
+        if (supportConfig.tiktokUrl.isNotBlank()) tiktokUrl = supportConfig.tiktokUrl
+        if (supportConfig.supportMessage.isNotBlank()) supportMessage = supportConfig.supportMessage
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -804,14 +804,14 @@ internal fun AdminAppUpdateTab(
             }
         }
 
-        // 3. Dynamic WhatsApp Help & Support Configurator
+        // 3. Dynamic TikTok Help & Support Configurator
         AdminSectionCard {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "WHATSAPP HELP & SUPPORT",
+                    text = "TIKTOK HELP & SUPPORT",
                     fontFamily = OutfitFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
@@ -820,42 +820,42 @@ internal fun AdminAppUpdateTab(
                 )
 
                 AdminLabeledInput(
-                    label = "WhatsApp Number (with country code)",
-                    value = waNumber,
-                    onValueChange = { waNumber = it },
-                    placeholder = "e.g. 9779800000000",
-                    testTag = "admin_wa_number"
+                    label = "Official TikTok Profile / Support Link",
+                    value = tiktokUrl,
+                    onValueChange = { tiktokUrl = it },
+                    placeholder = SupportConfig.DEFAULT_TIKTOK_URL,
+                    testTag = "admin_tiktok_url"
                 )
                 AdminLabeledInput(
-                    label = "Default Greeting Message",
-                    value = waMessage,
-                    onValueChange = { waMessage = it },
-                    placeholder = "Hello SanFlix-Pro Support, I need help.",
-                    testTag = "admin_wa_message"
+                    label = "Support Card Description",
+                    value = supportMessage,
+                    onValueChange = { supportMessage = it },
+                    placeholder = SupportConfig.DEFAULT_SUPPORT_MESSAGE,
+                    testTag = "admin_tiktok_message"
                 )
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(46.dp)
-                        .testTag("admin_save_wa_btn")
+                        .testTag("admin_save_tiktok_btn")
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             Brush.horizontalGradient(
-                                listOf(Color(0xFF059669), Color(0xFF047857))
+                                listOf(Color(0xFFFE2C55), Color(0xFFE50914))
                             )
                         )
-                        .clickable(enabled = !isSavingWa) {
-                            isSavingWa = true
-                            onSaveWhatsAppSupport(waNumber, waMessage) { _, msg ->
-                                isSavingWa = false
+                        .clickable(enabled = !isSavingSupport) {
+                            isSavingSupport = true
+                            onSaveTikTokSupport(tiktokUrl, supportMessage) { _, msg ->
+                                isSavingSupport = false
                                 onToast(msg)
                             }
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (isSavingWa) "SAVING..." else "SAVE WHATSAPP SUPPORT",
+                        text = if (isSavingSupport) "SAVING..." else "SAVE TIKTOK SUPPORT",
                         fontFamily = PlusJakartaFontFamily,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 12.sp,

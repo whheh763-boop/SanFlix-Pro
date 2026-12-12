@@ -125,9 +125,9 @@ fun AdminStudioScreen(
         releaseNotes: String,
         onResult: (Boolean, String) -> Unit
     ) -> Unit,
-    onSaveWhatsAppSupport: (
-        whatsappNumber: String,
-        whatsappMessage: String,
+    onSaveTikTokSupport: (
+        tiktokUrl: String,
+        supportMessage: String,
         onResult: (Boolean, String) -> Unit
     ) -> Unit,
     onLockAndExit: () -> Unit
@@ -490,7 +490,7 @@ fun AdminStudioScreen(
                         supportConfig = supportConfig,
                         onSaveAdsConfig = onSaveAdsConfig,
                         onPublishOtaRelease = onPublishOtaRelease,
-                        onSaveWhatsAppSupport = onSaveWhatsAppSupport,
+                        onSaveTikTokSupport = onSaveTikTokSupport,
                         onToast = showToast
                     )
                 }

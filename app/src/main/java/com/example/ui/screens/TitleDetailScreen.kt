@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -92,7 +93,9 @@ fun TitleDetailScreen(
     onToggleMyList: (CatalogTitle) -> Unit,
     onSubmitBrokenLinkReport: (CatalogTitle, String, String) -> Unit,
     onActressClicked: (ActressProfile) -> Unit,
-    onRelatedTitleClicked: (CatalogTitle) -> Unit
+    onRelatedTitleClicked: (CatalogTitle) -> Unit,
+    onResolveTrailer: (suspend (CatalogTitle) -> String?)? = null,
+    onAiMagicClicked: (CatalogTitle) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -119,41 +122,49 @@ fun TitleDetailScreen(
         }
     }
 
-    val availableServers = remember(title.id, title.streamUrl, title.backupStreamUrls) {
-        buildList {
-            add(
+    val availableServers = remember(
+        title.id,
+        title.streamUrl,
+        title.backupStreamUrls,
+        title.downloadHdr,
+        title.download1080p,
+        title.download720p,
+        title.download480p,
+        title.streamType
+    ) {
+        val resolvedServers = com.example.player.StreamLinkResolver.buildServerOptions(
+            primaryUrl = title.streamUrl,
+            backupUrls = title.backupStreamUrls,
+            downloadHdr = title.downloadHdr,
+            download1080p = title.download1080p,
+            download720p = title.download720p,
+            download480p = title.download480p,
+            streamTypeHint = title.streamType
+        )
+        if (resolvedServers.isNotEmpty()) {
+            resolvedServers.mapIndexed { idx, opt ->
+                AlternateServerOption(
+                    id = "srv_${idx + 1}",
+                    name = opt.label,
+                    subtitle = if (opt.kind.isWebEmbed) {
+                        "${opt.badgeLabel} • In-App Web Player"
+                    } else {
+                        "${opt.badgeLabel} • Native Media3"
+                    },
+                    latencyLabel = if (opt.kind.isWebEmbed) "Embed" else "Direct",
+                    streamUrl = opt.url
+                )
+            }
+        } else {
+            listOf(
                 AlternateServerOption(
                     id = "srv_1",
                     name = "Server 1",
-                    subtitle = "Primary Edge CDN • Ultra Fast",
-                    latencyLabel = "18 ms",
+                    subtitle = "Primary Stream • Auto-Detect",
+                    latencyLabel = "Auto",
                     streamUrl = title.streamUrl
                 )
             )
-            val backups = title.backupStreamUrls.filter { it.isNotBlank() }
-            if (backups.isNotEmpty()) {
-                backups.forEachIndexed { idx, url ->
-                    add(
-                        AlternateServerOption(
-                            id = "srv_alt_${idx + 1}",
-                            name = "Alternate Server ${idx + 1}",
-                            subtitle = "Admin Mirror • High Availability",
-                            latencyLabel = "${28 + idx * 14} ms",
-                            streamUrl = url
-                        )
-                    )
-                }
-            } else {
-                add(
-                    AlternateServerOption(
-                        id = "srv_2",
-                        name = "Auto-Adaptive Mirror",
-                        subtitle = "Automatic HLS Quality Fallback",
-                        latencyLabel = "Auto",
-                        streamUrl = title.streamUrl
-                    )
-                )
-            }
         }
     }
 
@@ -176,7 +187,7 @@ fun TitleDetailScreen(
     }
 
     val isLoadingDetails = false
-    var selectedServer by remember(title.id) { mutableStateOf(availableServers.first()) }
+    var selectedServer by remember(title.id, availableServers) { mutableStateOf(availableServers.first()) }
     var selectedDownloadQuality by remember(title.id) { mutableStateOf<String?>(null) }
     var isSynopsisExpanded by remember(title.id) { mutableStateOf(false) }
     var showReportDialog by remember(title.id) { mutableStateOf(false) }
@@ -186,7 +197,18 @@ fun TitleDetailScreen(
 
     val resolvedTitleForPlayback = remember(title, selectedServer) {
         val activeUrl = selectedServer.streamUrl.ifBlank { title.streamUrl }
-        if (activeUrl == title.streamUrl) title else title.copy(streamUrl = activeUrl)
+        if (activeUrl == title.streamUrl) {
+            title
+        } else {
+            val remainingBackups = (listOf(title.streamUrl) + title.backupStreamUrls)
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != activeUrl }
+                .distinct()
+            title.copy(
+                streamUrl = activeUrl,
+                backupStreamUrls = remainingBackups
+            )
+        }
     }
 
     val castAndCrewMembers = remember(title, allActresses) {
@@ -466,7 +488,8 @@ fun TitleDetailScreen(
                             } catch (_: Exception) {
                                 Toast.makeText(context, "Unable to open share menu", Toast.LENGTH_SHORT).show()
                             }
-                        }
+                        },
+                        onAiMagicClick = { onAiMagicClicked(title) }
                     )
                 }
 
@@ -643,7 +666,7 @@ fun TitleDetailScreen(
                             }
                         }
                     }
-                    items(seasonEpisodes, key = { "${it.season}_${it.number}" }) { episode ->
+                    itemsIndexed(seasonEpisodes, key = { idx, ep -> "${ep.season}_${ep.number}_$idx" }) { _, episode ->
                         val isHighlighted = highlightedEpisodeNumber != null &&
                             episode.number == highlightedEpisodeNumber &&
                             episode.season.coerceAtLeast(1) == selectedSeason
@@ -688,7 +711,7 @@ fun TitleDetailScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "S${episode.season} E${episode.number} • ${episode.title}",
+                                            text = "S${episode.season} E${episode.number} • ${episode.title.ifBlank { "Episode ${episode.number}" }}",
                                             fontFamily = OutfitFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 14.sp,
@@ -714,7 +737,9 @@ fun TitleDetailScreen(
                                         }
                                     }
                                     Text(
-                                        text = episode.synopsis,
+                                        text = episode.synopsis.ifBlank {
+                                            "Tap to watch Season ${episode.season} Episode ${episode.number}"
+                                        },
                                         fontFamily = PlusJakartaFontFamily,
                                         fontSize = 12.sp,
                                         color = DetailPalette.TextSecondary,
@@ -724,7 +749,7 @@ fun TitleDetailScreen(
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = episode.durationLabel,
+                                    text = episode.durationLabel.ifBlank { "HD" },
                                     fontFamily = PlusJakartaFontFamily,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 11.sp,
@@ -869,6 +894,9 @@ fun TitleDetailScreen(
             movieTitle = title.title,
             releaseYear = title.releaseYear,
             youtubeKeyOrUrl = title.trailerYoutubeId,
+            onResolveTrailer = onResolveTrailer?.let { resolver ->
+                { resolver(title) }
+            },
             onDismiss = { showTrailerDialog = false }
         )
     }

@@ -92,6 +92,7 @@ import com.example.BuildConfig
 import com.example.data.local.LocalAppPreferences
 import com.example.data.model.AppUpdateConfig
 import com.example.data.model.SupportConfig
+import com.example.ui.components.TikTokSupportCard
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.viewmodel.isRemoteVersionNewer
@@ -1189,10 +1190,25 @@ fun ProfileScreen(
                     }
                 }
 
-                // 5. LEGAL & SUPPORT (Dynamic WhatsApp + Completely Invisible Secret Step 1)
+                // 5. LEGAL & SUPPORT (Stylish TikTok Support Card + Completely Invisible Secret Step 1)
                 StaggeredReveal(delayMillis = 260) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         ProfileSectionLabel("LEGAL & SUPPORT")
+
+                        // Stylish Polished TikTok Official Support Card View
+                        TikTokSupportCard(
+                            supportConfig = supportConfig,
+                            onOpenTikTok = { url ->
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    )
+                                    showToast("Opening SanFlix Pro TikTok Support...")
+                                }.onFailure {
+                                    showToast("Unable to open TikTok link on this device")
+                                }
+                            }
+                        )
 
                         ProfileGlassCard(liteMode = isLiteMode) {
                             // Share SanFlix-Pro
@@ -1242,69 +1258,6 @@ fun ProfileScreen(
                                     fontFamily = PlusJakartaFontFamily,
                                     fontSize = 12.sp,
                                     color = ProfilePalette.Neutral500
-                                )
-                            }
-
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), thickness = 1.dp)
-
-                            // Dynamic WhatsApp Help & Support (Reads Firebase admin_config/support — ZERO hardcoded number)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("profile_whatsapp_support_row")
-                                    .clickable {
-                                        val cleanNumber = supportConfig.whatsappNumber.filter { it.isDigit() }
-                                        if (cleanNumber.isEmpty()) {
-                                            showToast("Support WhatsApp not configured yet")
-                                        } else {
-                                            val encodedText = Uri.encode(
-                                                supportConfig.whatsappMessage.ifBlank {
-                                                    "Hello SanFlix-Pro Support, I need help."
-                                                }
-                                            )
-                                            val waUrl = "https://wa.me/$cleanNumber?text=$encodedText"
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse(waUrl))
-                                                )
-                                                showToast("Opening WhatsApp Support...")
-                                            }.onFailure {
-                                                showToast("Unable to open WhatsApp on this device")
-                                            }
-                                        }
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.SupportAgent,
-                                        contentDescription = null,
-                                        tint = ProfilePalette.EmeraldBright,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "Help & Support",
-                                        fontFamily = PlusJakartaFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 14.sp,
-                                        color = Color.White
-                                    )
-                                }
-                                Text(
-                                    text = if (supportConfig.whatsappNumber.isNotBlank()) {
-                                        "WhatsApp"
-                                    } else {
-                                        "WhatsApp"
-                                    },
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                    color = ProfilePalette.EmeraldBright
                                 )
                             }
 
