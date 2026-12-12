@@ -3,7 +3,7 @@ package com.example.ai
 import android.content.Context
 import android.content.Intent
 import com.example.BuildConfig
-import com.google.firebase.FirebaseApp
+import com.example.data.firebase.FirebaseBootstrap
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
@@ -13,9 +13,7 @@ import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
  * Must be called in MainActivity.onCreate() right after super.onCreate(savedInstanceState).
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
-    val app = FirebaseApp.initializeApp(context)
-        ?: runCatching { FirebaseApp.getInstance() }.getOrNull()
-        ?: return
+    val app = FirebaseBootstrap.ensureInitialized(context) ?: return
 
     val appCheck = FirebaseAppCheck.getInstance(app)
     if (BuildConfig.DEBUG) {
@@ -30,12 +28,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             }
         appCheck.installAppCheckProviderFactory(DebugAppCheckProviderFactory.getInstance())
     } else {
-        val resId = context.resources.getIdentifier(
-            "recaptcha_site_key",
-            "string",
-            context.packageName
-        )
-        val siteKey = if (resId != 0) context.getString(resId) else ""
+        val siteKey = FirebaseBootstrap.resolveRecaptchaSiteKey(context)
         if (siteKey.isNotEmpty()) {
             appCheck.installAppCheckProviderFactory(
                 RecaptchaAppCheckProviderFactory.getInstance(siteKey)

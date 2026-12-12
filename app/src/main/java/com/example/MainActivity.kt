@@ -82,6 +82,7 @@ import com.example.auth.findActivity
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signInWithGoogleWebOAuth
 import com.example.auth.signOutUser
+import com.example.data.firebase.FirebaseBootstrap
 import com.example.data.firebase.SanFlixRepository
 import com.example.data.local.LocalAdminCmsStore
 import com.example.data.local.LocalPreferencesStore
@@ -167,8 +168,7 @@ class MainActivity : ComponentActivity() {
         val localPrefs = LocalPreferencesStore(applicationContext)
         localPrefsStore = localPrefs
         val localAdminCms = LocalAdminCmsStore(applicationContext)
-        val firebaseReady = FirebaseApp.getApps(applicationContext).isNotEmpty() ||
-            runCatching { FirebaseApp.initializeApp(applicationContext) != null }.getOrDefault(false)
+        val firebaseReady = FirebaseBootstrap.isFirebaseReady(applicationContext)
         val databaseId = getString(R.string.firestore_database_id)
         val firestore = if (firebaseReady) {
             runCatching { FirebaseFirestore.getInstance(databaseId) }.getOrNull()

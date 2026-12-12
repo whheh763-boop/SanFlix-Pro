@@ -9,14 +9,15 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.data.firebase.FirebaseBootstrap
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -34,24 +35,11 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "SanFlixAuth"
 
-private fun isFirebaseReady(context: Context): Boolean {
-    return FirebaseApp.getApps(context.applicationContext).isNotEmpty() ||
-        runCatching { FirebaseApp.initializeApp(context.applicationContext) != null }.getOrDefault(false)
-}
+private fun isFirebaseReady(context: Context): Boolean =
+    FirebaseBootstrap.isFirebaseReady(context)
 
-@Suppress("DiscouragedApi")
-private fun resolveDefaultWebClientId(context: Context): String? {
-    val resId = context.resources.getIdentifier(
-        "default_web_client_id",
-        "string",
-        context.packageName
-    )
-    if (resId == 0) return null
-    return runCatching { context.getString(resId) }
-        .getOrNull()
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }
-}
+private fun resolveDefaultWebClientId(context: Context): String? =
+    FirebaseBootstrap.resolveDefaultWebClientId(context)
 
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -169,6 +157,9 @@ suspend fun onGoogleSignInClicked(
         signInWithGoogleWebOAuth(activity)
     } catch (e: GetCredentialUnsupportedException) {
         Log.w("Auth", "Credential Manager unsupported — launching Google Web OAuth fallback", e)
+        signInWithGoogleWebOAuth(activity)
+    } catch (e: GetCredentialException) {
+        Log.w("Auth", "Credential Manager error (${e.type}) — launching Google Web OAuth fallback", e)
         signInWithGoogleWebOAuth(activity)
     } catch (e: Exception) {
         Log.e("Auth", "Google Sign-In failed: ${e.message}", e)

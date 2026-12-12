@@ -19,8 +19,16 @@
 }
 -keep @com.google.android.gms.common.annotation.KeepName class * { *; }
 
-# Keep Firebase Auth, Firestore, Messaging, AI Logic & App Check reflection entry points
+# Keep Firebase Auth, Firestore, Messaging, AI Logic, App Check & initialization entry points
 # (Firebase AARs also bundle their own consumer ProGuard rules)
+-keep class com.google.firebase.provider.FirebaseInitProvider { *; }
+-keep class com.google.firebase.FirebaseApp { *; }
+-keep class com.google.firebase.FirebaseOptions { *; }
+-keep class com.google.firebase.FirebaseOptions$Builder { *; }
+-keep class com.google.firebase.FirebaseCommonRegistrar { *; }
+-keep class com.google.firebase.components.** { *; }
+-keep class * implements com.google.firebase.components.ComponentRegistrar { *; }
+-keep class com.google.android.gms.common.internal.StringResourceValueReader { *; }
 -keep class com.google.firebase.firestore.IgnoreExtraProperties
 -keep class com.google.firebase.firestore.DocumentId
 -keep class com.google.firebase.firestore.PropertyName
